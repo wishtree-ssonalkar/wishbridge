@@ -38,7 +38,7 @@ export function SchedulePanel({ name }: { name: string }) {
     <Card>
       <h2>Run the ETL on a timetable</h2>
       <Help>
-        The old ETL ran on a schedule, so the converted one should too. This makes one Databricks job that runs the converted notebooks in order. It is created switched off; nothing runs until you switch it on.
+        The old ETL ran on a schedule, so the converted one should too. This makes one Databricks job that runs the converted notebooks in order. It runs the converted notebooks as uploaded by <b>Deploy</b> (with your hand fixes), in the old ETL's order. After you fix code again, run Deploy again: the job always runs the deployed notebooks. It is created switched off; nothing runs until you switch it on.
       </Help>
       {info.scheduled && (
         <p>

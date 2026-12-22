@@ -1,11 +1,20 @@
 """WishBridge's own web app: it starts without the suite, offers the migration API only, and the schedule routes work."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from wishbridge.services import migration
 from wishbridge.web import server
 
 client = TestClient(server.app)
+
+
+@pytest.fixture(autouse=True)
+def _no_login_unless_asked(monkeypatch, tmp_path):
+    monkeypatch.setenv("WISHBRIDGE_LOGIN", "off")
+    monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
+    monkeypatch.setenv("SC360_HOME", str(tmp_path))
+    monkeypatch.delenv("SUITE_USERS_FILE", raising=False)
 
 
 def test_the_app_is_standalone_and_answers():
@@ -36,3 +45,33 @@ def test_schedule_routes_pass_the_values_on(monkeypatch):
     assert seen["save"] == ("demo", "0 0 3 * * ?", "Asia/Kolkata", True, False)
     assert client.put(base + "/paused", json={"paused": False}).status_code == 200 and seen["pause"] == ("demo", False)
     assert client.post(base + "/run-now").json()["run_id"] == 5 and seen["now"] == "demo"
+
+
+def test_sign_in_first_admin_and_who_sees_what(monkeypatch):
+    monkeypatch.setenv("WISHBRIDGE_LOGIN", "password")
+    c = TestClient(server.app)
+    assert c.get("/api/v1/me").status_code == 401  # nobody signed in: nothing is shown
+    assert c.get("/login").status_code == 200 and c.get("/healthz").status_code == 200  # the login page itself is open
+    assert c.get("/api/auth/state").json()["has_admin"] is False
+    assert c.post("/api/auth/setup", json={"email": "boss@x.com", "password": "correct horse 1"}).status_code == 200
+    me = c.get("/api/v1/me").json()
+    assert me["person"] == "boss@x.com" and me["admin"] is True
+    assert me["modules"] == ["assessment", "code-migration", "data-migration"]
+    users = c.get("/api/admin/users").json()
+    assert users["modules"] == ["assessment", "code-migration", "data-migration"]  # no SupplyChain360 on this admin page
+    # the administrator adds an assessment-only person
+    r = c.post("/api/admin/users", json={"email": "anna@x.com", "password": "another pass 22", "modules": ["assessment"]})
+    assert r.status_code == 200
+    anna = TestClient(server.app)
+    assert anna.post("/api/auth/login", json={"email": "anna@x.com", "password": "another pass 22"}).status_code == 200
+    assert anna.get("/api/v1/me").json()["modules"] == ["assessment"]
+    assert anna.get("/api/admin/users").status_code == 403  # not an administrator
+    assert anna.get("/admin").status_code == 403
+    # her pages: assessment yes, the code migration phase no
+    assert anna.post("/api/v1/assessment/projects/blank", json={"name": "t1", "source": "ssis", "goal": "code-migration"}).status_code == 404
+
+
+def test_a_forged_email_header_means_nothing_behind_the_login(monkeypatch):
+    monkeypatch.setenv("WISHBRIDGE_LOGIN", "password")
+    c = TestClient(server.app)
+    assert c.get("/api/v1/me", headers={"X-Forwarded-Email": "boss@x.com"}).status_code == 401

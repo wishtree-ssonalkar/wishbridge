@@ -1,5 +1,5 @@
 import { ReactNode, useState } from "react";
-import { Me } from "../api/client";
+import { Me, suite } from "../api/client";
 
 // The name and logo of the product: change them here to re-brand the app.
 export const PRODUCT = { first: "Wishtree", second: "WishBridge" };
@@ -22,6 +22,10 @@ export function Layout({ me, children, here = "" }: { me: Me | null; children: R
     { href: "/app/#/migrate/data-migration", label: "Data migration", show: has("data-migration"), active: here === "data-migration" },
     { href: "/app/#/migrate/system", label: "System check", show: true, active: here === "system" },
   ];
+  async function signOut() {
+    await suite.logout();
+    window.location.href = "/login";
+  }
   const [theme, setTheme] = useState(localStorage.getItem("theme") || "auto");
   const pick = (t: string) => { localStorage.setItem("theme", t); setTheme(t); applyTheme(t); };
   return (
@@ -33,12 +37,14 @@ export function Layout({ me, children, here = "" }: { me: Me | null; children: R
         </a>
         <nav className="appnav" aria-label="Main">
           {items.filter((i) => i.show).map((i) => <a key={i.label} className={i.active ? "active" : ""} href={i.href}>{i.label}</a>)}
+          {me?.admin && <a className={here === "admin" ? "active" : ""} href="/admin">Admin</a>}
         </nav>
         <div className="appbar-right">
           <div className="theme-pick" role="group" aria-label="Colour theme">
             {THEMES.map(([k, label]) => <button key={k} type="button" className={theme === k ? "on" : ""} onClick={() => pick(k)} title={k === "auto" ? "Follow the computer's setting" : `${label} theme`}>{label}</button>)}
           </div>
           {me?.person && <span className="who" title={me.person}>{me.person}</span>}
+          {me?.person && <button className="btn link" onClick={signOut}>Sign out</button>}
         </div>
       </header>
       <div className="content">

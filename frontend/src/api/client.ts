@@ -105,6 +105,67 @@ export const api = {
   packageUrl: (name: string) => `${BASE}/assessment/projects/${encodeURIComponent(name)}/package`,
 };
 
+// ------------------------------------------------------------------ sign-in, home and admin (the suite's own endpoints)
+
+async function raw<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await send(url, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(typeof data.detail === "string" ? data.detail : "Something went wrong", res.status);
+  return data as T;
+}
+
+export type AuthState = {
+  mode: string;
+  has_admin: boolean;
+  named_admins: boolean;
+  person: string;
+  confirmed_email: string;
+  admin: boolean;
+  superadmin: boolean;
+  min_password: number;
+};
+export type AdminUser = { modules: string[]; admin: boolean; disabled: boolean; superadmin: boolean; limited: boolean; from_installer?: boolean };
+export type AdminData = {
+  users: Record<string, AdminUser>;
+  modules: string[];
+  labels: Record<string, string>;
+  offered: string[];
+  default: string[];
+  mode: string;
+  me: string;
+  can_manage_admins: boolean;
+};
+export type AdminSettings = {
+  modules: string[];
+  all_modules: string[];
+  labels: Record<string, string>;
+  genie_space_id: string;
+  installation: Record<string, string>;
+};
+
+export const suite = {
+  authState: () => raw<AuthState>("GET", "/api/auth/state"),
+  login: (email: string, password: string) => raw("POST", "/api/auth/login", { email, password }),
+  signup: (email: string, password: string) => raw("POST", "/api/auth/signup", { email, password }),
+  reset: (email: string, password: string) => raw("POST", "/api/auth/reset", { email, password }),
+  setup: (email: string, password: string) => raw("POST", "/api/auth/setup", { email, password }),
+  logout: () => raw("POST", "/api/auth/logout"),
+  admin: {
+    users: () => raw<AdminData>("GET", "/api/admin/users"),
+    save: (body: { email: string; password?: string | null; modules?: string[]; admin?: boolean; disabled?: boolean }) => raw("POST", "/api/admin/users", body),
+    remove: (email: string) => raw("DELETE", `/api/admin/users/${encodeURIComponent(email)}`),
+    setDefault: (modules: string[]) => raw("PUT", "/api/admin/default", { modules }),
+    settings: () => raw<AdminSettings>("GET", "/api/admin/settings"),
+    saveSettings: (body: { modules: string[]; genie_space_id: string }) => raw("PUT", "/api/admin/settings", body),
+  },
+};
+
+
 // ------------------------------------------------------------------ code migration and data migration
 
 export type Overview = {

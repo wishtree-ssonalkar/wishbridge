@@ -14,6 +14,7 @@ Deploy WishBridge as a Databricks App (option 3) into a workspace - Wishtree's f
                    (databricks secrets create-scope wishbridge; databricks secrets put-secret wishbridge anthropic-api-key)
   -AiSecretScope   default "wishbridge": the secret scope that keeps the AI keys (Claude, Gemini, OpenAI) pasted
                    in Fix code; created if missing, and the app may write to it
+  -Admins          emails (comma-separated) of the administrators who open the Admin page; default: the person running this
   -AppName         default "wishbridge" (lower-case letters, digits and -)
 
 Run it again to deploy a new version of WishBridge: the app, its volume and its projects are kept.
@@ -27,6 +28,7 @@ param(
     [string]$ShareWith = "",
     [string]$ClaudeKeySecret = "",
     [string]$AiSecretScope = "wishbridge",
+    [string]$Admins = "",
     [string]$AppName = "wishbridge"
 )
 $ErrorActionPreference = "Stop"
@@ -125,6 +127,9 @@ $text = [regex]::Replace($text, '(name: WISHBRIDGE_PROJECTS_VOLUME\s+value: )"[^
 $text = [regex]::Replace($text, '(name: WISHBRIDGE_SHARE_WITH\s+value: )"[^"]*"', ('${1}"' + $ShareWith + '"'))
 $text = [regex]::Replace($text, '(name: WISHBRIDGE_CLAUDE_SECRET\s+value: )"[^"]*"', ('${1}"' + $ClaudeKeySecret + '"'))
 $text = [regex]::Replace($text, '(name: WISHBRIDGE_AI_SECRET_SCOPE\s+value: )"[^"]*"', ('${1}"' + $AiSecretScope + '"'))
+$adminList = if ($Admins) { $Admins } else { $me }
+$text = [regex]::Replace($text, '(name: SUITE_ADMINS\s+value: )"[^"]*"', ('${1}"' + $adminList + '"'))
+$text = [regex]::Replace($text, '(name: SUITE_STATE_VOLUME\s+value: )"[^"]*"', ('${1}"' + "/Volumes/$cat/$sch/$vol/_access" + '"'))
 [System.IO.File]::WriteAllText($yaml, $text)
 # never upload code that does not compile
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
