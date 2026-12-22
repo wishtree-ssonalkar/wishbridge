@@ -235,6 +235,47 @@ def execute(config_path: str, allow_prod: bool) -> None:
 
 @main.command()
 @config_option
+@click.option("--preset", type=click.Choice(["hourly", "daily", "weekdays", "weekly", "monthly"]), default=None,
+              help="A ready-made timetable (daily = every day at 02:00).")
+@click.option("--cron", default=None, help="Your own Quartz cron, e.g. '0 30 1 * * ?'. Overrides --preset.")
+@click.option("--timezone", "zone", default="UTC", show_default=True, help="Time zone of the timetable, e.g. Asia/Kolkata.")
+@click.option("--enable", is_flag=True, help="Switch the timetable on (it is created paused).")
+@click.option("--pause", is_flag=True, help="Switch the timetable off.")
+@click.option("--run-now", "now", is_flag=True, help="Start one run of the scheduled job now.")
+@click.option("--status", "show", is_flag=True, help="Show the schedule and the latest runs.")
+@click.option("--allow-prod", is_flag=True, help="Allow a target schema whose name contains 'prod'.")
+def schedule(config_path: str, preset: str | None, cron: str | None, zone: str, enable: bool, pause: bool, now: bool,
+             show: bool, allow_prod: bool) -> None:
+    """Run the converted ETL notebooks on a timetable: creates (or updates) one Databricks job."""
+    from . import schedule as sch
+
+    cfg = _load(config_path)
+    if show:
+        info = _guard(sch.status, cfg)
+        if not info["scheduled"]:
+            click.echo("No scheduled job yet. Create it with `wishbridge schedule --preset daily`.")
+            return
+        _ok(f"Job {info['job_id']}: {info['cron']} ({info['timezone']}), " + ("paused" if info.get("paused") else "ON"))
+        for r in info["runs"]:
+            click.echo(f"  run {r['run_id']}: {r['state']} {r['result']}  {r['url']}")
+        return
+    if now:
+        res = _guard(sch.run_now, cfg)
+        _ok(f"Started run {res['run_id']} of job {res['job_id']}")
+        return
+    if pause or (enable and not (preset or cron) and sch.saved(cfg).get("job_id")):
+        res = _guard(sch.set_paused, cfg, bool(pause))
+    else:
+        expr = cron or (sch.PRESETS[preset][0] if preset else sch.DEFAULT_CRON)
+        res = _guard(sch.run_schedule, cfg, expr, zone, not enable, allow_prod)
+    _ok(f"Job {res['job_id']} {res['action']}: {res['cron']} ({res['timezone']}), "
+        + ("PAUSED - add --enable to switch it on" if res["paused"] else "ON") + f", {res['tasks']} tasks")
+    if res.get("url"):
+        click.echo(f"  {res['url']}")
+
+
+@main.command()
+@config_option
 @click.option("--full", is_flag=True, help="Use LakeBridge reconcile (row/column level) instead of quick checks.")
 def reconcile(config_path: str, full: bool) -> None:
     """Compare source and target data."""

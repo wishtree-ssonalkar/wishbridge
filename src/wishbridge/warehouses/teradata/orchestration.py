@@ -51,6 +51,9 @@ def write_job_definition(cfg: ProjectConfig, tasks: list[dict[str, Any]]) -> Pat
                   for t in tasks],
         "max_concurrent_runs": 1,
         "tags": {"created_by": "wishbridge"},
+        # The legacy ETL ran on a timetable, so the job file carries one too. PAUSED: nothing runs until it is switched on
+        # (`wishbridge schedule` creates the job in the workspace and can switch it on).
+        "schedule": {"quartz_cron_expression": "0 0 2 * * ?", "timezone_id": "UTC", "pause_status": "PAUSED"},
     }
     out = cfg.out("jobs", f"{task_key(cfg.name)}.json")
     out.write_text(json.dumps(job, indent=2), encoding="utf-8")
