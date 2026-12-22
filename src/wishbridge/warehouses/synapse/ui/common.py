@@ -40,6 +40,9 @@ def show_run_status(status: dict) -> None:
         if s["state"] == "running" and not s.get("summary"):
             line += " — working…"
         st.markdown(line)
+        if s.get("details"):  # per-table counts of the reconcile step
+            with st.expander(f"Row count of each of the {len(s['details'])} tables", expanded=s["state"] == "done"):
+                st.markdown("\n".join(f"- {d}" for d in s["details"]))
         if s.get("error"):
             st.caption(f"{'Skipped' if status.get('keep_going') else 'Stopped'}: {s['error']}")
 

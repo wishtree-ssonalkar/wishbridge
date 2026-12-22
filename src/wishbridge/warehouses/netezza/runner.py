@@ -35,6 +35,29 @@ def status_file(cfg: ProjectConfig) -> Path:
     return cfg.output_dir / "logs" / "run_status.json"
 
 
+def _supply_chain_views(cfg: ProjectConfig) -> str:
+    """After the data is copied: build the standard supply chain views (sc_*, kpi_*) on the migrated tables, so
+    SupplyChain360 finds them without anyone opening the Supply chain tab. Never fails the migration."""
+    try:
+        from wishbridge.scm import assess, target
+        from wishbridge.scm.objects import Project
+
+        p = Project.open(cfg.path.parent)
+        model = target.load(p)
+        if not model:
+            model = target.suggest(p, assess.run(p))
+            target.save(p, model)
+        ready = [e for e in target.ENTITIES if model["entities"].get(e) and not target.problems(e, model["entities"][e])]
+        if not ready:
+            return ""  # not a supply chain warehouse: nothing to build
+        r = target.deploy(p, model)
+        if r.get("error"):
+            return f"; supply chain views NOT built: {r['error'][:120]}"
+        return f"; supply chain views built in {r['schema']} ({r['created']} views, {r['errors']} errors)"
+    except Exception as e:  # noqa: BLE001 - an extra step: the migration itself is already done
+        return f"; supply chain views not built ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})"
+
+
 def _step(cfg: ProjectConfig, name: str, opts: dict[str, Any],
           note: Callable[[str], None] = lambda text: None) -> tuple[str, Any]:
     """Run one step; returns (summary, result). note(text) shows progress while the step runs."""
@@ -70,23 +93,30 @@ def _step(cfg: ProjectConfig, name: str, opts: dict[str, Any],
         s = ld["summary"]
         return (f"{s['loaded']}/{s['tables']} tables loaded" if execute else f"plan for {s['tables']} tables written"), ld
     if name == "reconcile":
-        from .reconcile import run_reconcile
+        from .reconcile import row_counts, run_reconcile
 
         r = run_reconcile(cfg)
-        return f"{r['summary']['matched']}/{r['summary']['tables']} tables match", r
+        text = f"{r['summary']['matched']}/{r['summary']['tables']} tables match"
+        if r.get("mode") == "quick":
+            counts = row_counts(r["tables"])
+            text += f" · {counts['source_rows']:,} rows in the source, {counts['databricks_rows']:,} in Databricks"
+        return text, r
     if name == "report":
         from .report import build_report
 
         report = build_report(cfg)
+        views = ""
+        if cfg.phase == "data-migration" and (load_state(cfg).get("load") or {}).get("executed"):
+            views = _supply_chain_views(cfg)
         if cfg.phase == "data-migration" and (load_state(cfg).get("load") or {}).get("executed"):
             # the data is copied: the everything-zip now carries the data migration report too
             from .package import build_complete_package
 
             try:
                 z = build_complete_package(cfg)
-                return f"report.html written; everything in one zip: {z.name}", str(report)
+                return f"report.html written; everything in one zip: {z.name}{views}", str(report)
             except (OSError, ValueError) as e:
-                return f"report.html written (the complete zip failed: {e})", str(report)
+                return f"report.html written (the complete zip failed: {e}){views}", str(report)
         return "report.html written", str(report)
     if name == "package":
         from .package import build_package
@@ -94,6 +124,21 @@ def _step(cfg: ProjectConfig, name: str, opts: dict[str, Any],
         p = build_package(cfg)
         return p.name, str(p)
     raise ValueError(f"Unknown step {name}")
+
+
+def _reconcile_lines(result: dict[str, Any]) -> list[str]:
+    """One line per table for the run page: how many rows each side has, and whether they match."""
+    from .reconcile import row_counts
+
+    mark = {"match": "✅", "mismatch": "❌", "error": "⚠️"}
+    lines = []
+    for r in row_counts(result["tables"])["rows"]:
+        if r["source"] is None:
+            lines.append(f"{mark.get(r['result'], '•')} {r['table']}: could not be counted")
+        else:
+            lines.append(f"{mark.get(r['result'], '•')} {r['table']}: {r['source']:,} rows in the source, "
+                         f"{r['databricks']:,} in Databricks" + ("" if r["result"] == "match" else f" ({r['result']})"))
+    return lines
 
 
 def run_pipeline(cfg: ProjectConfig, steps: list[str], opts: dict[str, Any], keep_going: bool,
@@ -125,6 +170,8 @@ def run_pipeline(cfg: ProjectConfig, steps: list[str], opts: dict[str, Any], kee
         try:
             st["summary"], result = _step(cfg, st["name"], opts, note)
             st["state"] = "done"
+            if st["name"] == "reconcile" and result.get("mode") == "quick":
+                st["details"] = _reconcile_lines(result)
             if st["name"] == "package":
                 status["package"] = result
         except Exception as e:  # noqa: BLE001 - every failure is reported in the status, never lost

@@ -198,12 +198,24 @@ def create_project_for_code(code_dir: str | Path, parent: str | Path, name: str,
     return root
 
 
+def database_sources(info: CodeFolder, source: str) -> list[tuple[str, Path, int, str]]:
+    """The source system of each database folder. A folder can mix kinds of code (SQL scripts next to SSIS packages):
+    when the person accepted the source detected for the whole folder, each part is detected on its own, because the
+    analyzer and the converter are chosen by source. A source chosen by hand is kept for every part."""
+    per_part = source == info.detection.source
+    out = []
+    for name, path, count in info.databases:
+        part = detect_source(path) if per_part else None
+        out.append((name, path, count, part.source if part and part.confidence != "low" else source))
+    return out
+
+
 def create_projects_for_code(info: CodeFolder, parent: str | Path, base_name: str, source: str,
                              split: bool, catalog: str = "main", host: str = "", copy_code: bool = True) -> list[Path]:
     """One project for the whole folder, or one per database when split is True."""
     if split and info.databases:
-        return [create_project_for_code(path, parent, f"{base_name}-{_slug(db)}", source, catalog, host, copy_code)
-                for db, path, _ in info.databases]
+        return [create_project_for_code(path, parent, f"{base_name}-{_slug(db)}", src, catalog, host, copy_code)
+                for db, path, _, src in database_sources(info, source)]
     return [create_project_for_code(info.path, parent, base_name, source, catalog, host, copy_code)]
 
 

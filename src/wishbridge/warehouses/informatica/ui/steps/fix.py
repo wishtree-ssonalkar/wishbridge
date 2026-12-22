@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 import threading
 import time
 from pathlib import Path
@@ -56,6 +57,7 @@ def render(cfg, raw, packages) -> None:
         if not files:
             st.info("Nothing to fix: the conversion produced no files.")
             return
+        _replace_in_all(cfg, raw, files, state.get("deploy"))
         pick = st.selectbox("File", [f["file"] for f in files],
                             format_func=lambda n: f"{n} — {next(STATUS_ICON.get(f['status'], f['status']) for f in files if f['file'] == n)}")
         f = next(x for x in files if x["file"] == pick)
@@ -97,6 +99,69 @@ def render(cfg, raw, packages) -> None:
         current = ss.get(f"edit-{pick}")
         if current is not None:
             _claude_help(cfg, raw, f, pick, orig, current, todo, ovr)
+
+
+def _current_text(cfg, raw, f) -> str | None:
+    """The Databricks version of a file as it stands: the manual fix if there is one, else the converted file."""
+    ovr = h.override_path(ss.project, f["file"], raw.get("overrides", "overrides"))
+    for p in (ovr, Path(f["final"])):
+        if p.is_file():
+            return p.read_text(encoding="utf-8-sig")
+    return None
+
+
+def replace_text(text: str, find: str, new: str, match_case: bool) -> tuple[str, int]:
+    """Replace every occurrence of `find` (plain text, not a pattern); returns the new text and how many."""
+    return re.subn(re.escape(find), lambda _m: new, text, flags=0 if match_case else re.IGNORECASE)
+
+
+def _replace_in_all(cfg, raw, files, deploy) -> None:
+    """One change for many files: the same wrong schema or name is corrected everywhere, saved as manual fixes."""
+    failed = {d["file"] for d in (deploy or {}).get("files", []) if not d["ok"]}
+    with st.expander("🔎 Change many files at once (find and replace)", expanded=bool(failed)):
+        if failed:
+            errors: dict[str, set[str]] = {}
+            for d in deploy["files"]:
+                for r in d["results"]:
+                    if not r["ok"]:
+                        errors.setdefault((r.get("error") or "")[:160], set()).add(d["file"])
+            st.markdown(f"**{len(failed)} file(s) failed to deploy.** The same error often repeats; fix it once here.")
+            st.dataframe([{"error": e, "files": len(fs)} for e, fs in sorted(errors.items(), key=lambda x: -len(x[1]))],
+                         hide_index=True, width="stretch")
+        st.caption("Type the text to change (for example a schema such as `dw.` and what it should become, such as "
+                   "`main.sales.`). You see where it would change before anything is saved. Saved files become "
+                   "manual fixes, kept by every later run; then deploy again.")
+        a, b = st.columns(2)
+        find = a.text_input("Find", key="rep_find")
+        new = b.text_input("Replace with", key="rep_new")
+        c1, c2 = st.columns(2)
+        match_case = c1.checkbox("Match upper/lower case", value=False, key="rep_case")
+        scope = c2.radio("In", ["All files", "Only files that failed to deploy"] if failed else ["All files"],
+                         horizontal=True, key="rep_scope")
+        if not find:
+            return
+        hits = []
+        for f in files:
+            if scope != "All files" and f["file"] not in failed:
+                continue
+            text = _current_text(cfg, raw, f)
+            if text is None:
+                continue
+            after, n = replace_text(text, find, new, match_case)
+            if n:
+                hits.append((f, after, n))
+        if not hits:
+            st.info("That text is not in any of these files.")
+            return
+        st.success(f"Found in **{len(hits)} file(s)**, {sum(n for _, _, n in hits)} place(s).")
+        st.dataframe([{"file": f["file"], "places": n} for f, _, n in hits], hide_index=True, width="stretch")
+        if st.button(f"💾 Change these {len(hits)} file(s) and save as manual fixes", type="primary", key="rep_save"):
+            for f, after, _ in hits:
+                ovr = h.override_path(ss.project, f["file"], raw.get("overrides", "overrides"))
+                ovr.parent.mkdir(parents=True, exist_ok=True)
+                ovr.write_text(after, encoding="utf-8")
+                ss.pop(f"edit-{f['file']}", None)
+            st.success(f"Saved {len(hits)} manual fixes. Open **Run** and deploy again to check them on Databricks.")
 
 
 def _save_autofix(raw, **changes) -> None:

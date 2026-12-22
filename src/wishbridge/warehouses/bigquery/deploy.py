@@ -45,13 +45,39 @@ def with_target_schema(text: str, cfg: ProjectConfig) -> str:
     return f"{NOTEBOOK_HEADER}\n{cell}\n# COMMAND ----------\n\n{rest}"
 
 
+_NOT_SCHEMAS = {"sys", "information_schema", "master", "msdb", "tempdb", "model", "inserted", "deleted"}
+_SCHEMA_USE = re.compile(
+    r"(?:\bCREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?\[?(\w+)\]?"
+    r"|\bSCHEMA_ID\(\s*'(\w+)'\s*\)"
+    r"|\b(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(?:TABLE|VIEW|PROC(?:EDURE)?|FUNCTION)\s+\[?(\w+)\]?\.\[?\w+"
+    r"|\b(?:FROM|JOIN|INTO|UPDATE|EXEC(?:UTE)?|TRUNCATE\s+TABLE|MERGE|REFERENCES)\s+\[?(\w+)\]?\.\[?\w+(?!\w)\]?(?!\s*\.))",
+    re.IGNORECASE)
+
+
+def code_schemas(text: str) -> set[str]:
+    """Schemas a piece of SQL creates or uses (`dw.Orders`, CREATE SCHEMA etl): a table's alias (`o.Amount`) never follows
+    these keywords, so it is not taken for one."""
+    text = re.sub(r"--[^\n]*|/\*.*?\*/", " ", text, flags=re.DOTALL)
+    found = {g for m in _SCHEMA_USE.finditer(text) for g in m.groups() if g}
+    return {n for n in found if n.lower() not in _NOT_SCHEMAS}
+
+
 def source_schemas(cfg: ProjectConfig) -> set[str]:
-    """The schemas of the client's warehouse: from the tables and the code read from its database."""
+    """The schemas of the client's warehouse: from the tables and the code read from its database, and from the
+    schemas the code files themselves create or use (a folder of scripts has no database to ask)."""
     inv = load_state(cfg).get("inventory") or {}
     names = {t["schema"] for t in inv.get("tables", []) if t.get("schema")}
     code = cfg.path.parent / "database_code"
     if code.is_dir():
         names |= {p.name for p in code.iterdir() if p.is_dir()}
+    from .staging import read_source, source_files
+
+    for rel in source_files(cfg):
+        if rel.suffix.lower() in (".sql", ".ddl", ".prc"):
+            try:
+                names |= code_schemas(read_source(cfg.input_dir / rel))
+            except OSError:
+                pass
     return names
 
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from . import __version__
 from .config import ProjectConfig
+from .reconcile import row_counts
 from .state import load_state
 
 REVIEW_HOURS_PER_FILE = 0.25
@@ -99,6 +100,9 @@ def build_report(cfg: ProjectConfig, name: str | None = None) -> Path:
         cards.append(_card(f'{sum(t.get("rows") or 0 for t in copied):,}', "rows copied"))
     if r and r.get("mode") == "quick" and cfg.phase == "data-migration":
         cards.append(_card(f'{r["summary"]["matched"]}/{r["summary"]["tables"]}', "tables match the source"))
+        counts = row_counts(r["tables"])
+        cards.append(_card(f'{counts["source_tables"]} / {counts["databricks_tables"]}', "tables in the source / in Databricks"))
+        cards.append(_card(f'{counts["source_rows"]:,} / {counts["databricks_rows"]:,}', "rows in the source / in Databricks"))
     parts.append(f'<div class="grid">{"".join(cards)}</div>' if cards else '<p class="skip">No steps have run yet.</p>')
 
     head, sec = parts, {}  # sections, put in the order of the project's phase at the end
@@ -249,8 +253,10 @@ def build_report(cfg: ProjectConfig, name: str | None = None) -> Path:
         parts.append('<p class="muted">Source vs target: row count, sum of every numeric column, and a checksum over '
                      'every shared column (catches changed text, dates and numbers).</p>')
         rows = []
+        counted = {c["table"]: c for c in row_counts(r["tables"])["rows"]}
         for t in r["tables"]:
             checks = t.get("checks", [])
+            count = counted.get(t.get("target") or t.get("source"), {})
             if t.get("error"):
                 detail = escape(t["error"])
             else:
@@ -262,8 +268,14 @@ def build_report(cfg: ProjectConfig, name: str | None = None) -> Path:
                     for side, label in (("only_in_source", "only in source"), ("only_in_target", "only in target")):
                         if diff.get(side):
                             detail += f'<br><span class="warn">Columns {label}: {escape(", ".join(diff[side]))}</span>'
-            rows.append([f'<code>{escape(t["target"])}</code>', _pill(t["status"]), detail])
-        parts.append(_table(["Table", "Result", "Details"], rows))
+            src, dbx = count.get("source"), count.get("databricks")
+            rows.append([f'<code>{escape(t["target"])}</code>', _pill(t["status"]),
+                         "—" if src is None else f"{src:,}", "—" if dbx is None else f"{dbx:,}", detail])
+        totals = row_counts(r["tables"])
+        parts.append(f'<p><b>{totals["source_tables"]}</b> tables in the source, <b>{totals["databricks_tables"]}</b> in '
+                     f'Databricks · <b>{totals["source_rows"]:,}</b> rows in the source, '
+                     f'<b>{totals["databricks_rows"]:,}</b> in Databricks.</p>')
+        parts.append(_table(["Table", "Result", "Rows in the source", "Rows in Databricks", "Details"], rows))
     elif r:
         parts.append('<p>Full reconciliation ran; results are in the reconcile tables and dashboard in Databricks.</p>')
     else:

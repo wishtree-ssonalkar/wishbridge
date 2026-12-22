@@ -37,6 +37,45 @@ def projects_root() -> Path:
     return Path("C:/WishBridge") if os.name == "nt" else Path.home() / "WishBridge"
 
 
+_FOLDER_DIALOG = (
+    "import sys, tkinter\n"
+    "from tkinter import filedialog\n"
+    "root = tkinter.Tk(); root.withdraw(); root.attributes('-topmost', True)\n"
+    "path = filedialog.askdirectory(initialdir=sys.argv[1] or None, title=sys.argv[2], mustexist=True, parent=root)\n"
+    "root.destroy(); sys.stdout.write(path or '')\n"
+)
+
+
+def _existing_folder(start: str) -> str:
+    """The folder to open the window at: the given one, else the nearest folder above it that exists, else ''."""
+    try:
+        p = Path(start).expanduser() if start.strip() else None
+        while p and not p.is_dir():
+            p = p.parent if p.parent != p else None
+        return str(p) if p else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def pick_folder(start: str = "", title: str = "Choose the folder") -> tuple[str | None, str]:
+    """Opens the operating system's folder window on this computer (the app runs here, so the person sees it).
+    Returns (the chosen folder, "") or (None, a message): None with "" when the window was closed without choosing.
+    The window runs in a separate process, so it cannot disturb the app."""
+    import sys
+
+    try:
+        done = subprocess.run([sys.executable, "-c", _FOLDER_DIALOG, _existing_folder(start), title],
+                              capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, "The folder window was not closed within 10 minutes."
+    except OSError as e:
+        return None, f"The folder window could not be opened ({e}). Type or paste the path instead."
+    if done.returncode != 0:
+        return None, "The folder window is not available on this computer. Type or paste the path instead."
+    chosen = done.stdout.strip()
+    return (str(Path(chosen)), "") if chosen else (None, "")
+
+
 def default_parent(phase: str | None) -> str:
     """Assessments and migrations get their own folder, so they are easy to tell apart later."""
     from wishbridge.hosting import is_app, local_root
@@ -73,6 +112,76 @@ def unpack_code_zip(filename: str, data: bytes, parent: str | Path) -> Path:
     return items[0] if len(items) == 1 and items[0].is_dir() else dest
 
 
+def parse_repo_url(url: str) -> tuple[str, str, str]:
+    """(clean https URL, host, 'owner/repo' path) of a Git repository address. Only https: no local paths or ssh."""
+    from urllib.parse import urlparse
+
+    u = urlparse((url or "").strip())
+    if u.scheme != "https" or not u.hostname:
+        raise ValueError("Give the repository address as https://github.com/<owner>/<repo> (https only).")
+    path = u.path.strip("/").removesuffix(".git")
+    if path.count("/") < 1 or any(c in path for c in " \\;|&$`"):
+        raise ValueError("The address should look like https://github.com/<owner>/<repo>.")
+    host = u.hostname.lower()
+    return f"https://{host}/{path}.git", host, path
+
+
+def fetch_code_repo(url: str, branch: str, token: str, parent: str | Path) -> Path:
+    """Get the client's code from a Git repository into parent/.wishbridge-code/<repo> and return that folder.
+
+    Uses `git clone --depth 1` when git is installed; otherwise, for GitHub, downloads the branch as a zip.
+    The token (private repositories) is sent in a header only: never put in the address, never stored."""
+    import base64
+    import io
+    import urllib.error
+    import urllib.request
+
+    clean, host, path = parse_repo_url(url)
+    branch = (branch or "").strip()
+    if branch and not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or branch.startswith("-"):
+        raise ValueError("The branch name has characters a branch cannot have.")
+    token = (token or "").strip()
+    repo = path.rsplit("/", 1)[-1]
+    root = Path(parent).expanduser().resolve() / ".wishbridge-code"
+    dest, n = root / repo, 1
+    while dest.exists():
+        n += 1
+        dest = root / f"{repo}-{n}"
+    if shutil.which("git"):
+        root.mkdir(parents=True, exist_ok=True)
+        cmd = ["git"]
+        if token:
+            basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+            cmd += ["-c", f"http.extraHeader=Authorization: Basic {basic}"]
+        cmd += ["clone", "--depth", "1", "--single-branch", "--no-tags"]
+        cmd += (["--branch", branch] if branch else []) + [clean, str(dest)]
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=env)  # noqa: S603
+        if done.returncode != 0:
+            shutil.rmtree(dest, ignore_errors=True)
+            why = (done.stderr or "").replace(token, "***") if token else (done.stderr or "")
+            raise ValueError("Could not get the repository: " + (why.strip().splitlines() or ["git failed"])[-1][:300])
+        shutil.rmtree(dest / ".git", ignore_errors=True)
+        return dest
+    if host != "github.com":
+        raise ValueError("Git is not installed here, and only GitHub repositories can be fetched without it. "
+                         "Upload the code as a zip instead.")
+    req = urllib.request.Request(f"https://api.github.com/repos/{path}/zipball/{branch}" if branch
+                                 else f"https://api.github.com/repos/{path}/zipball",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "wishbridge"})
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310 - https, fixed host
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        hint = " (a private repository needs a token with read access)" if e.code in (401, 403, 404) and not token else ""
+        raise ValueError(f"GitHub answered {e.code} for {path}{hint}.") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise ValueError(f"Could not reach GitHub from here: {e}") from None
+    return unpack_code_zip(f"{repo}.zip", io.BytesIO(data).getvalue(), parent)
+
+
 def project_file(folder: str | Path) -> Path:
     return Path(folder).expanduser().resolve() / "project.yml"
 
@@ -106,7 +215,16 @@ def save_raw(folder: str | Path, raw: dict[str, Any], check: bool = True) -> Non
     if not check:
         return
     try:
-        load_config(path)
+        _load = load_config
+        source = str(raw.get("source") or "")
+        if source:  # the warehouse's own checks (e.g. data.method 'local' only some warehouses know)
+            try:
+                from wishbridge.warehouses import module as _wh_module
+
+                _load = _wh_module(source, "config").load_config
+            except Exception:  # noqa: BLE001 - unknown source: the shared checks
+                _load = load_config
+        _load(path)
     except Exception:
         if backup is not None:
             path.write_text(backup, encoding="utf-8")

@@ -147,6 +147,53 @@ def saved_projects(w=None) -> list[SavedProject]:
     return sorted(out, key=lambda p: p.modified, reverse=True)
 
 
+_NOT_CODE = {"data", "reference", "supplychain360"}  # folders on the volume that hold data or the other module, not client code
+
+
+def _dirs(w, path: str) -> list[str]:
+    try:
+        return sorted(e.name for e in w.files.list_directory_contents(path) if e.is_directory and not e.name.startswith("."))
+    except Exception:  # noqa: BLE001 - nothing there yet, or no access: no folders
+        return []
+
+
+def code_folders(w=None) -> list[str]:
+    """Client code kept as plain folders on the volume (not project zips), e.g. the sample 'DemoOriginal/code'.
+    A top folder that has sub-folders (code, ssis...) is offered by its sub-folders; data and reference folders are left out."""
+    w = w or workspace_client()
+    root, out = projects_volume(), []
+    for top in _dirs(w, root):
+        if top.lower() in _NOT_CODE:
+            continue
+        subs = [s for s in _dirs(w, f"{root}/{top}") if s.lower() not in _NOT_CODE]
+        out += [f"{top}/{s}" for s in subs] or [top]
+    return out
+
+
+def fetch_code_folder(rel: str, parent: str | Path, w=None) -> Path:
+    """Copies one of code_folders() into <parent>/.wishbridge-code/<name> and returns it, ready to be looked at."""
+    w = w or workspace_client()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?", rel) or ".." in rel.split("/"):
+        raise ValueError(f"'{rel}' is not a folder of the workspace")
+    base = rel.replace("/", "-")
+    root = Path(parent).expanduser().resolve() / ".wishbridge-code"
+    dest, n = root / base, 1
+    while dest.exists():
+        n += 1
+        dest = root / f"{base}-{n}"
+
+    def copy(remote: str, local: Path) -> None:
+        local.mkdir(parents=True, exist_ok=True)
+        for e in w.files.list_directory_contents(remote):
+            if e.is_directory:
+                copy(f"{remote}/{e.name}", local / e.name)
+            else:
+                (local / e.name).write_bytes(w.files.download(f"{remote}/{e.name}").contents.read())
+
+    copy(f"{projects_volume()}/{rel}", dest)
+    return dest
+
+
 def free_name(base: str, w=None) -> str:
     """A project name not used yet in the app (on the volume or in the working folder): base, base-2, base-3..."""
     taken = {p.name for p in saved_projects(w)} | {p.name for p in local_root().iterdir()}

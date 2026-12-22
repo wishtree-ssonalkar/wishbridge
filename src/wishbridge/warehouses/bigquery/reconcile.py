@@ -77,6 +77,26 @@ def compare_table(wh: Warehouse, source: str, target: str) -> dict[str, Any]:
     return entry
 
 
+def row_counts(tables: list[dict[str, Any]]) -> dict[str, Any]:
+    """The exact counts behind a quick reconcile: tables, and rows per table in the source and in Databricks.
+
+    `tables` is the `tables` list a quick reconcile saved. A table that could not be counted (error) has no rows."""
+    rows = []
+    for t in tables or []:
+        check = next((c for c in t.get("checks", []) if c.get("check") == "row_count"), None)
+        src, tgt = (check["source"], check["target"]) if check else (None, None)
+        try:
+            src, tgt = (int(src), int(tgt)) if check else (None, None)
+        except (TypeError, ValueError):
+            src, tgt = None, None
+        rows.append({"table": t.get("target") or t.get("source"), "source": src, "databricks": tgt,
+                     "difference": None if src is None else tgt - src, "result": t.get("status", "error")})
+    counted = [r for r in rows if r["source"] is not None]
+    return {"rows": rows,
+            "source_tables": len(rows), "databricks_tables": sum(r["databricks"] is not None for r in rows),
+            "source_rows": sum(r["source"] for r in counted), "databricks_rows": sum(r["databricks"] for r in counted)}
+
+
 def run_reconcile(cfg: ProjectConfig, full: bool = False, wh: Warehouse | None = None) -> dict[str, Any]:
     if full:
         out = lakebridge.reconcile(cfg)

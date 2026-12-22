@@ -62,7 +62,7 @@ def test_welcome_after_the_check():
     next(b for b in at.button if b.label == "Start an assessment").click().run()
     assert at.session_state["goal"] == "assessment"
     starts = next(r for r in at.radio if r.key == "start_assessment")
-    assert starts.options == ["Open a folder", "Upload the code (zip)", "Start from the database"]
+    assert starts.options == ["Open a folder", "Upload the code (zip)", "Connect a Git repo", "Start from the database"]
     assert next(b for b in at.button if b.label == "Open").disabled  # nothing typed yet
     next(t for t in at.text_input if t.label == "Project or client code folder").set_value(r"C:\code").run()
     assert not next(b for b in at.button if b.label == "Open").disabled
@@ -611,14 +611,48 @@ def test_default_storage_workspace_explains_how_to_make_the_catalog(monkeypatch)
     def refuse(name, comment=None):
         raise RuntimeError("Metastore storage root URL does not exist. Default Storage is enabled in your account.")
 
+    def sql_fails(statement, warehouse_id, wait_timeout=None):
+        return N(status=N(state="FAILED", error=N(message="Default Storage: create the catalog in the UI")))
+
     class W:
         def __init__(self, profile=None):
             self.config = N(host="https://dbc-x.cloud.databricks.com")
             self.catalogs = N(list=lambda: [N(name="workspace")], create=refuse)
+            self.warehouses = N(list=lambda: [N(id="w1")])
+            self.statement_execution = N(execute_statement=sql_fails)
 
     monkeypatch.setattr(databricks.sdk, "WorkspaceClient", W)
     (msg,) = wh_helpers.check_target("DEFAULT", "shubham", schema="s", create_catalog=True)
     assert "https://dbc-x.cloud.databricks.com/explore/data" in msg and "Default Storage" in msg and "`shubham`" in msg
+
+
+def test_default_storage_workspace_creates_the_catalog_with_sql(monkeypatch):
+    """The catalogs API refuses on Default Storage; CREATE CATALOG on the SQL warehouse works, so the app does that."""
+    from types import SimpleNamespace as N
+
+    import databricks.sdk
+    from wishbridge.warehouses.sqlserver.ui import helpers as wh_helpers
+
+    sent, cats = [], [N(name="workspace")]
+
+    def refuse(name, comment=None):
+        raise RuntimeError("Metastore storage root URL does not exist. Default Storage is enabled in your account.")
+
+    def sql(statement, warehouse_id, wait_timeout=None):
+        sent.append((statement, warehouse_id))
+        cats.append(N(name="shubham"))
+        return N(status=N(state="SUCCEEDED", error=None))
+
+    class W:
+        def __init__(self, profile=None):
+            self.catalogs = N(list=lambda: list(cats), create=refuse)
+            self.schemas = N(list=lambda catalog_name: [N(name="s")], create=lambda **kw: None)
+            self.warehouses = N(list=lambda: [N(id="w1")], get=lambda i: None)
+            self.statement_execution = N(execute_statement=sql)
+
+    monkeypatch.setattr(databricks.sdk, "WorkspaceClient", W)
+    assert wh_helpers.check_target("DEFAULT", "shubham", warehouse_id="w9", schema="s", create_catalog=True) == []
+    assert sent == [("CREATE CATALOG IF NOT EXISTS `shubham`", "w9")]
 
 
 def test_map_by_hand_adds_rows_and_completes_short_names(project, monkeypatch):
@@ -648,3 +682,66 @@ def test_map_by_hand_adds_rows_and_completes_short_names(project, monkeypatch):
     assert not at.exception
     saved = (project / "project.yml").read_text(encoding="utf-8")
     assert "wishbridge_demo_src.Orders" in saved and "workspace.wishbridge_demo.orders" in saved
+
+
+# ---------------------------------------------------------------------------- the folder window ("Browse...")
+def test_the_folder_window_returns_the_chosen_folder_or_says_why_not(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from wishbridge.ui import helpers
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout=str(tmp_path / "client-code") + "\n", stderr="")
+
+    monkeypatch.setattr(helpers.subprocess, "run", fake_run)
+    chosen, note = helpers.pick_folder(str(tmp_path / "does" / "not" / "exist"), "Choose it")
+    assert chosen == str(tmp_path / "client-code") and note == ""
+    command, kwargs = calls[0]
+    assert command[2:3] == [helpers._FOLDER_DIALOG] and command[3] == str(tmp_path) and command[4] == "Choose it"  # opens at the nearest folder that exists
+    assert kwargs["timeout"] == 600 and kwargs["stdin"] is not None
+    # the window closed without a choice: no folder, and no message
+    monkeypatch.setattr(helpers.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    assert helpers.pick_folder("") == (None, "")
+    # no window on this computer: say so, and say what to do instead
+    monkeypatch.setattr(helpers.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="no display"))
+    assert helpers.pick_folder("")[0] is None and "Type or paste" in helpers.pick_folder("")[1]
+
+    def timeout(*a, **k):
+        raise helpers.subprocess.TimeoutExpired("x", 600)
+
+    monkeypatch.setattr(helpers.subprocess, "run", timeout)
+    assert "10 minutes" in helpers.pick_folder("")[1]
+
+
+def test_browse_fills_the_folder_box_and_cancel_leaves_it_alone(monkeypatch, tmp_path):
+    from wishbridge.ui import helpers
+
+    picked = tmp_path / "acme-code"
+    picked.mkdir()
+    seen = []
+    monkeypatch.setattr(helpers, "pick_folder", lambda start="", title="": seen.append(start) or (str(picked), ""))
+    at = ready_app().run()
+    next(b for b in at.button if b.label == "Start an assessment").click().run()
+    box = lambda: next(t for t in at.text_input if t.label == "Project or client code folder")  # noqa: E731
+    assert box().value == "" and next(b for b in at.button if b.label == "Open").disabled
+    next(b for b in at.button if b.key == "browse_assessment").click().run()
+    assert not at.exception
+    assert box().value == str(picked) and not next(b for b in at.button if b.label == "Open").disabled
+    assert seen and seen[0].endswith("Assessments")  # the window starts in the assessments folder
+    # a second time it starts where the last choice was, and closing the window changes nothing
+    monkeypatch.setattr(helpers, "pick_folder", lambda start="", title="": seen.append(start) or (None, ""))
+    next(b for b in at.button if b.key == "browse_assessment").click().run()
+    assert seen[-1] == str(picked) and box().value == str(picked)
+    # a problem is shown, and the box is still there to type in
+    monkeypatch.setattr(helpers, "pick_folder", lambda start="", title="": (None, "The folder window is not available. Type or paste the path instead."))
+    next(b for b in at.button if b.key == "browse_assessment").click().run()
+    assert any("Type or paste" in w.value for w in at.warning) and box().value == str(picked)
+
+
+def test_browse_is_locked_until_the_computer_is_checked():
+    at = st_testing.AppTest.from_file(APP, default_timeout=60).run()
+    browse = [b for b in at.button if b.key and b.key.startswith("browse_")]
+    assert browse and all(b.disabled for b in browse)  # shown, but locked like the folder box and Open

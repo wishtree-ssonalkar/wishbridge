@@ -79,6 +79,17 @@ def save_raw(folder: str | Path, raw: dict[str, Any]) -> None:
         raise
 
 
+def set_excluded(folder: str | Path, files: list[str]) -> None:
+    """Keep the list of files left out of the analysis and the conversion (project.yml `exclude:`; an empty list removes it)."""
+    raw = read_raw(folder)
+    left_out = sorted({str(f).replace("\\", "/").strip("/") for f in files if str(f).strip()})
+    if left_out:
+        raw["exclude"] = left_out
+    else:
+        raw.pop("exclude", None)
+    save_raw(folder, raw)
+
+
 def schema_map_rows(raw: dict[str, Any]) -> list[dict[str, str]]:
     return [{"source_schema": k, "target": v} for k, v in (raw.get("schema_map") or {}).items()]
 
@@ -237,6 +248,22 @@ def sign_in(host: str, profile: str) -> tuple[bool, str]:
     return True, f"Signed in to {host} as profile '{profile}'"
 
 
+def _create_catalog_with_sql(w, catalog: str, warehouse_id: str = "") -> None:
+    """CREATE CATALOG on a SQL warehouse: works in workspaces on Databricks Default Storage, where the catalogs API says
+    the metastore has no storage root. Raises with Databricks' own message when that fails too."""
+    if not re.fullmatch(r"[A-Za-z0-9_]+", catalog):
+        raise ValueError("A catalog name has letters, digits and _ only.")
+    warehouse = warehouse_id or next((x.id for x in w.warehouses.list() if x.id), "")
+    if not warehouse:
+        raise RuntimeError("This workspace has no SQL warehouse to create the catalog with.")
+    result = w.statement_execution.execute_statement(statement=f"CREATE CATALOG IF NOT EXISTS `{catalog}`",
+                                                     warehouse_id=warehouse, wait_timeout="50s")
+    state = str(getattr(result.status.state, "value", result.status.state))
+    if state != "SUCCEEDED":
+        error = result.status.error.message if result.status.error else state
+        raise RuntimeError(str(error))
+
+
 def check_target(profile: str, catalog: str, warehouse_id: str = "", schema: str = "",
                  create_catalog: bool = False) -> list[str]:
     """What is wrong with the Databricks target, asked from the workspace itself (empty: all fine).
@@ -251,11 +278,16 @@ def check_target(profile: str, catalog: str, warehouse_id: str = "", schema: str
     problems = []
     if catalog not in names and create_catalog:
         try:
-            w.catalogs.create(name=catalog, comment="Created by WishBridge")
+            try:
+                w.catalogs.create(name=catalog, comment="Created by WishBridge")
+            except Exception as first:  # noqa: BLE001
+                if "default storage" not in str(first).lower() and "storage root" not in str(first).lower():
+                    raise
+                _create_catalog_with_sql(w, catalog, warehouse_id)  # Default Storage: the API refuses, SQL does not
             names.append(catalog)
         except Exception as e:  # noqa: BLE001 - permission, storage location, ...
             msg = str(e).splitlines()[0]
-            if "default storage" in msg.lower():
+            if "default storage" in msg.lower() or "storage root" in msg.lower():
                 # Databricks Default Storage: a new catalog can be made only in the Databricks UI
                 host = (getattr(w.config, "host", "") or "").rstrip("/")
                 problems.append(

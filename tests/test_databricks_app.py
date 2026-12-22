@@ -172,7 +172,7 @@ def test_the_app_shows_the_same_choices_as_the_laptop(app_ready):
         "Start an assessment", "Start a code migration", "Start a data migration"]
     next(b for b in at.button if b.label == "Start an assessment").click().run()
     starts = next(r for r in at.radio if r.key == "start_assessment")
-    assert starts.options == ["Open a folder", "Upload the code (zip)", "Start from the database"]
+    assert starts.options == ["Open a folder", "Upload the code (zip)", "Connect a Git repo", "Start from the database"]
     starts.set_value("Open a folder").run()
     assert any("laptop only" in c.value for c in at.caption)  # says where a local folder works
     next(b for b in at.button if b.label == "Start a code migration").click().run()
@@ -482,3 +482,66 @@ def test_the_client_is_built_the_way_the_real_sdk_accepts(monkeypatch, app):
     hosting.workspace_client("DEFAULT", http_timeout_seconds=900)  # how Fix code asks a served model
     assert built[0] == ({} if app else {"profile": "DEFAULT"})
     assert built[1] == {"config": ("config", {"http_timeout_seconds": 900, **({} if app else {"profile": "DEFAULT"})})}
+
+
+def test_a_customer_given_only_the_assessment_sees_only_the_assessment(app_ready, monkeypatch):
+    monkeypatch.setenv("SUITE_MODULES", "assessment")
+    at = st_testing.AppTest.from_file(APP, default_timeout=120).run()
+    assert not at.exception
+    assert [b.label for b in at.button if b.key and b.key.startswith("goal-")] == ["Selected"]  # one card, already chosen
+    assert at.session_state["goal"] == "assessment"
+    assert next(r for r in at.radio if r.key == "goal").options == ["🔍 Assessment"]  # nothing else to switch to
+    assert not [b for b in at.button if b.label in ("Start a code migration", "Start a data migration")]
+    starts = next(r for r in at.radio if r.key == "start_assessment")
+    assert starts.options == ["Open a folder", "Upload the code (zip)", "Connect a Git repo", "Start from the database"]
+
+
+def test_two_modules_offer_those_two_only(app_ready, monkeypatch):
+    monkeypatch.setenv("SUITE_MODULES", "assessment,code-migration")
+    at = st_testing.AppTest.from_file(APP, default_timeout=120).run()
+    assert [b.label for b in at.button if b.key and b.key.startswith("goal-")] == [
+        "Start an assessment", "Start a code migration"]
+
+
+def test_git_repo_address_checks():
+    import pytest
+
+    from wishbridge.ui import helpers
+
+    assert helpers.parse_repo_url("https://GitHub.com/acme/dw-code.git/")[0] == "https://github.com/acme/dw-code.git"
+    for bad in ("", "file:///c:/x", "git@github.com:acme/x.git", "http://github.com/a/b", "https://github.com/onlyowner"):
+        with pytest.raises(ValueError):
+            helpers.parse_repo_url(bad)
+    with pytest.raises(ValueError):
+        helpers.fetch_code_repo("https://github.com/a/b", "--upload-pack=x", "", ".")
+
+
+def test_git_repo_zip_fallback(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    from wishbridge.ui import helpers
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("acme-dw-abc123/etl/load.sql", "select 1;")
+    seen = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_open(req, timeout=0):
+        seen["url"], seen["auth"] = req.full_url, req.get_header("Authorization")
+        return Resp(buf.getvalue())
+
+    monkeypatch.setattr(helpers.shutil, "which", lambda name: None)
+    monkeypatch.setattr("urllib.request.urlopen", fake_open)
+    folder = helpers.fetch_code_repo("https://github.com/acme/dw", "main", "tok", tmp_path)
+    assert (folder / "etl" / "load.sql").exists()
+    assert seen["url"].endswith("/repos/acme/dw/zipball/main") and seen["auth"] == "Bearer tok"
+    with __import__("pytest").raises(ValueError):
+        helpers.fetch_code_repo("https://gitlab.com/acme/dw", "", "", tmp_path)

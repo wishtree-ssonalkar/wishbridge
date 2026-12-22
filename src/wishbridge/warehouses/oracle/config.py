@@ -109,6 +109,7 @@ class ProjectConfig:
     hours_per_issue: float = 0.5
     scope: str = "all"  # all | recommended: deploy leaves out objects the fit check says stay on the source
     phase: str = "code-migration"  # assessment (offline) | code-migration (deploy the code) | data-migration (copy data)
+    exclude: list[str] = field(default_factory=list)  # files under input/ the person left out (posix paths): not analysed or converted
 
     @property
     def target_schema(self) -> str:
@@ -211,6 +212,7 @@ def load_config(path: str | Path) -> ProjectConfig:
         hours_per_issue=float(est.get("hours_per_issue", 0.5)),
         scope=str(raw.get("scope") or "all").lower(),
         phase=normalise_phase(raw.get("phase")),
+        exclude=sorted({str(x).replace("\\", "/").strip("/") for x in (raw.get("exclude") or []) if str(x).strip()}),
     )
     if cfg.phase not in PHASES:
         raise ConfigError(f"phase must be one of: {', '.join(PHASES)}")

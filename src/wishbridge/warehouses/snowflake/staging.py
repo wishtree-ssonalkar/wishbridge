@@ -38,14 +38,21 @@ def read_source(path: Path) -> str:
         return data.decode("cp1252", errors="replace")
 
 
-def source_files(cfg: ProjectConfig) -> list[Path]:
-    """Relative paths of the code files LakeBridge should see (build and tool folders excluded)."""
+def candidate_files(cfg: ProjectConfig) -> list[Path]:
+    """Relative paths of every code file LakeBridge could take (build and tool folders excluded), left out or not."""
     from .discover import _walk
 
     allowed = (ETL_SUFFIXES if cfg.source.key in ETL_SOURCES else SQL_SUFFIXES) | EXTRA_SUFFIXES.get(cfg.source.key, set())
     if not cfg.input_dir.exists():
         return []
     return sorted(p.relative_to(cfg.input_dir) for p in _walk(cfg.input_dir) if p.suffix.lower() in allowed)
+
+
+def source_files(cfg: ProjectConfig) -> list[Path]:
+    """Relative paths of the code files LakeBridge should see: the candidates, minus the files the person left out
+    (Code step, project.yml `exclude:`). Everything that is analysed or converted starts from this list."""
+    left_out = set(cfg.exclude)
+    return [p for p in candidate_files(cfg) if p.as_posix() not in left_out]
 
 
 # --- Safe tidy-ups of SQL Server source before conversion (only in the staged copy) ------------------------

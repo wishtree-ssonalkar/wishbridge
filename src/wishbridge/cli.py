@@ -268,3 +268,126 @@ _forward("report", "Build the HTML migration report.")
 _forward("sql", "Run a SQL file on the project's SQL warehouse, statement by statement.")
 
 _forward("run", "Run the pipeline: analyze, convert, report (+ deploy, load, reconcile when asked).")
+
+
+# --- WishBridge SCM: the supply chain layer (src/wishbridge/scm/) ---------------------------------------------
+
+@main.group()
+def scm() -> None:
+    """Supply chain: assessment by business area, target model, business checks, report, SupplyBridge hand-off."""
+
+
+def _scm_project(folder: str):
+    from .scm.objects import Project
+
+    try:
+        return Project.open(folder)
+    except Exception as e:  # noqa: BLE001 - each warehouse has its own ConfigError
+        _fail(f"Can't open the project in {folder}: {str(e).splitlines()[0]}")
+
+
+@scm.command("assess")
+@click.argument("project", default=".")
+def scm_assess(project: str) -> None:
+    """Sort every object into a business area, plan the waves, find the logic to check."""
+    from .scm import assess
+
+    a = assess.run(_scm_project(project))
+    s = a["summary"]
+    click.echo(f"{s['objects']} objects, {s['supply_chain_share']:.0%} supply chain; ERP tables: "
+               f"{s['erp_systems'] or 'none'}; standard tables covered: {', '.join(s['standard_tables_covered'])}")
+    for x in a["areas"]:
+        click.echo(f"  {x['title']:32} {x['tables']:4} tables {x['code']:4} code  wave {x['wave']}")
+    click.echo(f"{s['hotspots']} places of supply chain logic to check after conversion")
+
+
+@scm.command("target")
+@click.argument("project", default=".")
+@click.option("--deploy", is_flag=True, help="Also create the views in Databricks")
+def scm_target(project: str, deploy: bool) -> None:
+    """Suggest the target supply chain model (kept if one exists) and write the view SQL."""
+    from .scm import assess, target
+
+    p = _scm_project(project)
+    model = target.load(p) or target.suggest(p, assess.load(p) or assess.run(p))
+    target.save(p, model)
+    sqls = target.write_scripts(p, model)
+    for e, spec in model["entities"].items():
+        click.echo(f"  sc_{e:15} from {spec['from']:30} {'; '.join(target.problems(e, spec)) or 'ready'}")
+    click.echo(f"{len(sqls)} views written to {p.cfg.output_dir / 'supply_chain' / 'views'}")
+    if deploy:
+        try:
+            out = target.deploy(p, model)
+        except Exception as e:  # noqa: BLE001 - assessment phase, no login, no warehouse
+            _fail(str(e).splitlines()[0])
+        click.echo(out.get("error") or f"{out['created']} views created in {out['schema']}, {out['errors']} failed")
+
+
+@scm.command("check")
+@click.argument("project", default=".")
+def scm_check(project: str) -> None:
+    """Business checks: supply chain totals in the source vs Databricks."""
+    from .scm import checks
+
+    try:
+        out = checks.run(_scm_project(project))
+    except Exception as e:  # noqa: BLE001 - assessment phase, no login, no warehouse
+        _fail(str(e).splitlines()[0])
+    for c in out["checks"]:
+        click.echo(f"  {c['status']:15} {c['title']}" + (f"  ({c.get('error') or c.get('note')})"
+                                                          if c.get("error") or c.get("note") else ""))
+    sys.exit(1 if out["summary"]["mismatch"] or out["summary"]["error"] else 0)
+
+
+@scm.command("report")
+@click.argument("project", default=".")
+def scm_report(project: str) -> None:
+    """Write output/supply_chain/supply_chain_report.html."""
+    from .scm import report
+
+    click.echo(report.write(_scm_project(project)))
+
+
+@scm.command("handoff")
+@click.argument("project", default=".")
+@click.option("--to", "app", type=click.Choice(["supplychain360", "supplybridge"]), default="supplychain360",
+              show_default=True)
+@click.option("--sc360-home", help="SupplyChain360 folder: write the business there (default: write tenant.yaml "
+                                   "in the project's output folder)")
+@click.option("--out", "out_file", type=click.Path(), help="Where to write the file")
+def scm_handoff(project: str, app: str, sc360_home: str | None, out_file: str | None) -> None:
+    """Use the migrated data in SupplyChain360 (a business file) or SupplyBridge (a project zip).
+    Neither holds data or a password: only the sc_* views, the Databricks login's name and the warehouse ID."""
+    from .scm import handoff
+
+    p = _scm_project(project)
+    try:
+        if app == "supplybridge":
+            target_file = Path(out_file or p.cfg.output_dir / "supply_chain" / f"{p.folder.name}-supplybridge.zip")
+            target_file.write_bytes(handoff.supplybridge_zip(p))
+            click.echo(target_file)
+        elif sc360_home:
+            click.echo(handoff.install_supplychain360(p, sc360_home))
+        else:
+            tid, text = handoff.supplychain360_tenant(p)
+            target_file = Path(out_file or p.cfg.output_dir / "supply_chain" / "supplychain360" / tid / "tenant.yaml")
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            target_file.write_text(text, encoding="utf-8")
+            click.echo(f"{target_file}\nCopy it to SupplyChain360's tenants/{tid}/ and run: python -m sc360 build {tid}")
+    except ValueError as e:
+        _fail(str(e))
+
+
+@scm.command("demo")
+@click.argument("folder", default="demo_supply_chain_dw")
+@click.option("--load", "load_db", is_flag=True, help="Also create and fill the database on a SQL Server")
+@click.option("--server", default=r".\SQLEXPRESS", show_default=True)
+@click.option("--database", default="DemoSupplyChainDW", show_default=True)
+def scm_demo(folder: str, load_db: bool, server: str, database: str) -> None:
+    """Write the demo supply chain warehouse's code (and optionally create it on SQL Server)."""
+    from .scm import demo
+
+    click.echo(f"Code: {demo.write_code(folder)}")
+    if load_db:
+        counts = demo.load_database(server, database, on_progress=click.echo)
+        click.echo(", ".join(f"{k} {v:,}" for k, v in counts.items()))

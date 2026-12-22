@@ -31,6 +31,15 @@ def source_tables(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[str]:
         except Exception as e:  # noqa: BLE001 - ODBC raises its own types
             raise SqlError(f"Could not read the tables of {cfg.local_db.get('database')} on "
                            f"{cfg.local_db.get('server')}: {str(e).splitlines()[0][:250]}") from e
+    if cfg.data_method == "files":  # exported files: one sub-folder per table under files_root
+        if not cfg.files_root:
+            raise SqlError("Set the files root (volume path) in Settings first.")
+        rows = (wh or Warehouse(cfg)).run(f"LIST '{cfg.files_root}'").rows
+        folders = sorted({str(r[1]).rstrip("/") for r in rows if len(r) > 1 and str(r[1]).endswith("/")})
+        if not folders:
+            raise SqlError(f"{cfg.files_root} has no table folders (one folder per table, e.g. "
+                           f"{cfg.files_root}/DimCustomer/).")
+        return folders
     inv = load_state(cfg).get("inventory")
     if inv and inv.get("tables"):
         from .inventory import table_list

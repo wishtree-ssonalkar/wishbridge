@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from wishbridge.warehouses.sqlserver import runner
+from wishbridge.warehouses.sqlserver.reconcile import row_counts
 from wishbridge.warehouses.sqlserver.state import load_state
 from wishbridge.warehouses.sqlserver.ui.common import STATUS_ICON, STEP_ERRORS, next_button
 
@@ -35,7 +37,10 @@ def report_overview(cfg, state) -> None:
         lines.append(f"**Deployed:** {d['summary']['statements_ok']} of {d['summary']['statements']} statements ran in "
                      f"`{d['summary']['target']}`.")
     if r and r.get("summary"):
-        lines.append(f"**Data:** {r['summary']['matched']} of {r['summary']['tables']} tables match the source.")
+        counts = row_counts(r.get("tables", [])) if r.get("mode") == "quick" else None
+        lines.append(f"**Data:** {r['summary']['matched']} of {r['summary']['tables']} tables match the source"
+                     + (f" ({counts['source_rows']:,} rows in the source, {counts['databricks_rows']:,} in Databricks)."
+                        if counts else "."))
     if lines:
         box = st.warning if fit and fit.get("verdict") == "application" else st.info
         box("\n\n".join(lines))
@@ -126,6 +131,7 @@ def _assessment_report(cfg, raw, packages) -> None:
             if items:
                 st.markdown("#### Open items")
                 st.dataframe(pd.DataFrame(items), width="stretch", hide_index=True)
+            _compare_code(cfg, raw, c["files"])
         if d:
             errs = [{"file": f["file"], "statement": x["n"], "error": x["error"]}
                     for f in d["files"] for x in f["results"] if not x["ok"]]
@@ -175,6 +181,50 @@ def render(cfg, raw, packages) -> None:
         _data_migration_report(cfg, raw, load_state(cfg))
     else:
         _assessment_report(cfg, raw, packages)
+
+
+def _compare_code(cfg, raw, files) -> None:
+    """Read-only: the client's original next to the Databricks version of each file (changes are made in Fix code)."""
+    from wishbridge.warehouses.sqlserver.convert import original_file
+    from wishbridge.warehouses.sqlserver.staging import read_source
+    from wishbridge.warehouses.sqlserver.ui import helpers as h
+
+    if not files:
+        return
+    order = {"needs-fix": 0, "review": 1, "ready": 2}
+    files = sorted(files, key=lambda f: (order.get(f["status"], 3), f["file"]))
+    st.markdown("#### Original and converted code")
+    st.caption("Pick a file to read the client's original next to the Databricks version. This is for reading: to change "
+               "the converted code, use **Fix code**.")
+    pick = st.selectbox("File", [f["file"] for f in files], key="compare_pick",
+                        format_func=lambda n: f"{n} — {next(STATUS_ICON.get(f['status'], f['status']) for f in files if f['file'] == n)}")
+    f = next(x for x in files if x["file"] == pick)
+    for x in (x for x in f["findings"] if not x["fixed"] and x["severity"] != "info"):
+        (st.error if x["severity"] == "error" else st.warning)(f"Line {x['line']}: {x['message']}")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Original (as received)**")
+        orig = Path(f["input"]) if f.get("input") else None
+        if f.get("converter") != "database" and (orig is None or not orig.is_file()):
+            orig = original_file(cfg, f["file"])  # older runs, or a project opened from a zip elsewhere
+        if f.get("converter") == "database":
+            st.info("Made from the table definitions read from the database: there is no original file.")
+        elif orig is None or not orig.is_file():
+            st.warning(f"The original of {f['file']} is not in this project's input folder.")
+        else:
+            st.code(read_source(orig), language="xml" if orig.suffix.lower() in (".dtsx", ".xml", ".dtproj") else "sql", height=420)
+    with right:
+        ovr = h.override_path(ss.project, f["file"], raw.get("overrides", "overrides"))
+        final = Path(f["final"]) if f.get("final") else None
+        if ovr.exists():
+            st.markdown("**Databricks version** (manual fix)")
+            st.code(ovr.read_text(encoding="utf-8-sig"), language="sql", height=420)
+        elif final is not None and final.exists():
+            st.markdown("**Databricks version** (converted)")
+            st.code(final.read_text(encoding="utf-8-sig"), language="sql", height=420)
+        else:
+            st.info("The converted file is not on disk (a convert may be running, or this project was opened from a zip "
+                    "without it). Run Convert again, then come back.")
 
 
 def _full_report(cfg) -> None:
@@ -268,6 +318,7 @@ def _code_migration_report(cfg, raw, state) -> None:
         if items:
             with st.expander(f"Open items ({len(items)})"):
                 st.dataframe(pd.DataFrame(items), width="stretch", hide_index=True)
+        _compare_code(cfg, raw, c["files"])
     _full_report(cfg)
 
 
@@ -317,6 +368,18 @@ def _data_migration_report(cfg, raw, state) -> None:
         kept = "Saved with the project in the workspace" if hosting.is_app() else f"Also kept at `{so}`"
         st.caption(f"{kept}. The client approves the data migration from it.")
 
+    if quick:
+        counts = row_counts(quick["tables"])
+        c = st.columns(4)
+        c[0].metric("Tables in the source", counts["source_tables"])
+        c[1].metric("Tables in Databricks", counts["databricks_tables"])
+        c[2].metric("Rows in the source", f"{counts['source_rows']:,}")
+        c[3].metric("Rows in Databricks", f"{counts['databricks_rows']:,}",
+                    delta=counts["databricks_rows"] - counts["source_rows"] or None, delta_color="inverse")
+        st.markdown("#### Row count of every table")
+        st.dataframe(pd.DataFrame([{"table": r["table"], "source rows": r["source"], "Databricks rows": r["databricks"],
+                                    "difference": r["difference"], "result": r["result"]} for r in counts["rows"]]),
+                     width="stretch", hide_index=True)
     st.markdown("#### Copied tables")
     st.dataframe(pd.DataFrame([{"source": t["source"], "Databricks table": t["target"], "status": t["status"],
                                 "rows": t.get("rows"), "error": t.get("error", "")} for t in copied]),
@@ -371,8 +434,12 @@ def _claude_fix_deploy(cfg, raw, state, failed) -> None:
         if schema_only:
             st.info(f"{len(schema_only)} file(s) failed only because a schema was not found "
                     f"({', '.join(d['file'] for d in schema_only[:4])}{' ...' if len(schema_only) > 4 else ''}). "
-                    "WishBridge now maps the warehouse's schemas to the target and rebuilds the table scripts on "
-                    "every deploy: **deploy again first** - these need no change.")
+                    "WishBridge maps every schema the code uses (`dw`, `sap`, `etl`...) to the target schema and "
+                    "rebuilds the table scripts on every deploy, so these files need no change: deploy again.")
+            if not runner.is_running(cfg) and st.button("🚀 Deploy again now", type="primary", key="deploy-again-now"):
+                runner.start(cfg, ["deploy", "report"], {"recreate": False}, keep_going=False)
+                ss.go_step = "run"
+                st.rerun()
         if not cfg.assist_enabled:
             st.caption("Claude is off for this project: allow it in **Fix code > ✨ Ask Claude** once the client has "
                        "agreed that their code may be sent to Claude.")

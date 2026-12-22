@@ -21,7 +21,7 @@ from wishbridge.ui import helpers as h
 LAPTOP_ONLY = "On the laptop only"
 
 
-st.set_page_config(page_title="Wishtree WishBridge", page_icon="🌉", layout="wide")
+st.set_page_config(page_title="Wishtree WishBridge SCM", page_icon="🌉", layout="wide")
 
 
 # ----------------------------------------------------------------- state
@@ -42,25 +42,40 @@ def project_ok() -> bool:
 
 # ----------------------------------------------------------------- what to do
 
-GOALS = {"assessment": "🔍 Assessment", "code-migration": "🧩 Code migration", "data-migration": "🚚 Data migration"}
+from wishbridge import modules  # noqa: E402  (which modules this installation offers: SUITE_MODULES)
+
+_ALL_GOALS = {"assessment": "🔍 Assessment", "code-migration": "🧩 Code migration", "data-migration": "🚚 Data migration"}
+MY_MODULES = modules.for_session()  # this person's modules: what they were given, within what is installed
+GOALS = {key: label for key, label in _ALL_GOALS.items() if key in MY_MODULES}
 # Ways to start, per goal (label -> the form that does it)
 START = {
-    "assessment": {"Open a folder": "folder", "Upload the code (zip)": "codezip", "Start from the database": "new"},
+    "assessment": {"Open a folder": "folder", "Upload the code (zip)": "codezip", "Connect a Git repo": "gitrepo",
+                   "Start from the database": "new"},
     "code-migration": {"Open the assessment zip": "package", "Open a project": "folder", "Create new": "new"},
     # The data goes into tables the code migration created: open that project. "Data only" is for tables that
     # already exist in Databricks (created some other way). The assessment zip has no tables in Databricks yet.
     "data-migration": {"Open the code migration project": "folder", "Data only: tables already in Databricks": "new"},
 }
+START = {goal: ways for goal, ways in START.items() if goal in GOALS}
+if not GOALS:
+    st.error("WishBridge SCM is not available to you: none of its modules (assessment, code migration, data "
+             "migration) were given to you. Ask the administrator.")
+    st.stop()
 # The same choices on the laptop and in the Databricks App; each form says where it works. In the app, projects live
 # on the workspace's volume, so "open a project" lists those instead of asking for a folder.
 APP = hosting.is_app()
+
+if len(GOALS) == 1:  # a single module on this installation: nothing to choose
+    ss.setdefault("goal", next(iter(GOALS)))
 
 if project_ok() and "goal" not in ss:  # a project opened before (or by a test): its phase is the goal
     try:
         from wishbridge.config import normalise_phase
 
-        ss.goal = normalise_phase((h.read_raw(ss.project) or {}).get("phase"))
-        ss.goal_applied = (ss.project, ss.goal)
+        phase = normalise_phase((h.read_raw(ss.project) or {}).get("phase"))
+        if phase in GOALS:
+            ss.goal = phase
+            ss.goal_applied = (ss.project, ss.goal)
     except Exception:  # unreadable settings are reported further down
         pass
 
@@ -220,8 +235,36 @@ def open_saved(locked: bool) -> None:
             st.error(f"Could not open {name}: {str(e).splitlines()[0][:200]}")
 
 
+def open_code_folder(locked: bool) -> None:
+    """Client code kept as a folder on the project volume (the sample demo, or code someone put there)."""
+    try:
+        folders = hosting.code_folders()
+    except Exception as e:  # noqa: BLE001 - SDK errors
+        st.caption(f"Code folders in this workspace could not be listed: {str(e).splitlines()[0][:150]}")
+        return
+    st.markdown("**Code folder kept in this workspace**")
+    if not folders:
+        st.caption(f"None yet. Put a folder of the client's code in `{hosting.projects_volume()}`.")
+        return
+    pick = st.selectbox("Code folder", folders, disabled=locked, key="volume_code_folder", label_visibility="collapsed")
+    if st.button("Open this code", width="stretch", disabled=locked or not pick, key="volume_code_open"):
+        try:
+            with st.spinner("Copying the code from the workspace..."):
+                folder = hosting.fetch_code_folder(pick, h.default_parent("assessment"))
+            with st.spinner("Looking at the code..."):
+                ss.code_info = discover.inspect(folder)
+            ss.project = ""
+            st.rerun()
+        except (ValueError, OSError) as e:
+            st.error(str(e))
+        except Exception as e:  # noqa: BLE001 - SDK errors
+            st.error(f"Could not open {pick}: {str(e).splitlines()[0][:200]}")
+
+
 with st.sidebar:
-    st.markdown(f"### 🌉 Wishtree WishBridge\nData warehouse migration to Databricks · v{__version__}")
+    st.markdown(f"### 🌉 Wishtree WishBridge SCM\nSupply chain data warehouse migration to Databricks · v{__version__}")
+    if __import__("os").environ.get("SUPPLY_CHAIN_SUITE") and "insights" in MY_MODULES:  # part of the Supply Chain Suite: back to its first page
+        st.link_button("🏠 Supply Chain Suite · 📊 SupplyChain360", "/", width="stretch")
     if APP:
         app_check()
     else:
@@ -243,7 +286,9 @@ with st.sidebar:
         if mode == "folder" and APP:
             if goal == "assessment":
                 st.caption(f"A folder on your computer: {LAPTOP_ONLY.lower()} - the app runs in Databricks and cannot "
-                           "see it. Here: **Upload the code (zip)**, or open a project kept in this workspace.")
+                           "see it. Here: **Upload the code (zip)**, a code folder kept in this workspace, or a project "
+                           "kept in this workspace.")
+                open_code_folder(locked)
             open_saved(locked)
         elif mode == "codezip":
             st.caption("A zip of the client's code folder (SQL scripts, SSIS packages, a database project...). WishBridge "
@@ -259,15 +304,45 @@ with st.sidebar:
                     st.rerun()
                 except (ValueError, OSError) as e:
                     st.error(str(e))
+        elif mode == "gitrepo":
+            st.caption("The client's code from a Git repository (GitHub or any https Git server): WishBridge fetches the "
+                       "branch, then creates the project the same as for a zip. Works on the laptop and in the app.")
+            repo_url = st.text_input("Repository address", placeholder="https://github.com/acme/dw-code", disabled=locked,
+                                     key=f"repo_url_{goal}")
+            repo_branch = st.text_input("Branch (empty = the default branch)", disabled=locked, key=f"repo_branch_{goal}")
+            repo_token = st.text_input("Access token (private repositories only)", type="password", disabled=locked,
+                                       key=f"repo_token_{goal}",
+                                       help="A token with read access to this repository. Used once to fetch the code; "
+                                            "not saved.")
+            if st.button("Get the code", width="stretch", disabled=locked or not repo_url.strip()):
+                try:
+                    with st.spinner("Getting the code from Git..."):
+                        folder = h.fetch_code_repo(repo_url, repo_branch, repo_token, h.default_parent(goal))
+                        ss.code_info = discover.inspect(folder)
+                    ss.project = ""
+                    st.rerun()
+                except (ValueError, OSError) as e:
+                    st.error(str(e))
         elif mode == "folder":
-            folder = st.text_input("Project or client code folder", value=ss.project, disabled=locked,
-                                   placeholder=h.default_parent(goal) + r"\acme-dw  or  C:\client-repo",
+            # The folder window opens on this computer (the app runs here); the chosen folder fills the box below.
+            if st.button("📁 Browse for the folder…", width="stretch", disabled=locked, key=f"browse_{goal}",
+                         help="Opens the folder window of this computer, so the path does not have to be typed or pasted."):
+                with st.spinner("The folder window is open on your computer - choose the folder there..."):
+                    picked, note = h.pick_folder(ss.get("picked_folder") or ss.project or h.default_parent(goal),
+                                                 "Choose the client's code folder or a WishBridge project")
+                if picked:
+                    ss.picked_folder = picked
+                elif note:
+                    st.warning(note)
+            folder = st.text_input("Project or client code folder", value=ss.get("picked_folder") or ss.project,
+                                   disabled=locked, placeholder=h.default_parent(goal) + r"\acme-dw  or  C:\client-repo",
                                    help="A WishBridge project opens directly. Any other folder of SQL/ETL code (a repository, "
                                         "a Visual Studio database project, an export) gets a project created for it.")
             if st.button("Open", width="stretch", disabled=locked or not folder.strip()):
                 if h.project_file(folder).exists():
                     ss.project = str(Path(folder).expanduser().resolve())
                     ss.workspace = None
+                    ss.picked_folder = ""
                     ss.pop("code_info", None)
                     st.rerun()
                 else:
@@ -275,6 +350,7 @@ with st.sidebar:
                         with st.spinner("Looking at the code..."):
                             ss.code_info = discover.inspect(folder)
                         ss.project = ""
+                        ss.picked_folder = ""
                         st.rerun()
                     except (ValueError, OSError) as e:
                         st.error(str(e))
@@ -356,7 +432,7 @@ with st.sidebar:
             st.caption(ss.project.replace("\\", "\\\\").replace("_", "\\_"))  # show the path as typed, not as Markdown
 
 
-st.title("Wishtree WishBridge")
+st.title("Wishtree WishBridge SCM")
 st.caption(f"{PURPOSE} Assess, convert, deploy, copy the data and prove it matches.")
 
 
@@ -380,7 +456,7 @@ def show_goal_choice() -> None:
         st.caption("WishBridge is running in the Databricks workspace. Everything is here; a few choices work on the "
                    "laptop only (they say so). For an assessment at the client, offline, use WishBridge on the laptop "
                    "and open its zip here.")
-    c1, c2, c3 = st.columns(3)
+    c1 = c2 = c3 = None  # the cards sit in as many columns as there are modules on this installation
     cards = {
         "assessment": (c1, "At the client, offline (nothing goes to Databricks):\n"
                            "- open the client's code folder, **or** read the tables and code straight from their "
@@ -401,8 +477,11 @@ def show_goal_choice() -> None:
                                    "- **upload the code as a zip** (a local folder or the database: on the laptop)\n"
                                    "- check it really is a data warehouse, size it and convert it\n"
                                    "- everything as one zip (the code is processed in this workspace)")
-    for key, (col, text) in cards.items():
-        with col.container(border=True):
+    layout = dict(zip(GOALS, st.columns(len(GOALS))))
+    for key, (_col, text) in cards.items():
+        if key not in GOALS:  # not offered on this installation
+            continue
+        with layout[key].container(border=True):
             chosen = ss.get("goal") == key
             st.markdown(f"### {GOALS[key]}" + (" ✅" if chosen else ""))
             st.markdown(text)
@@ -448,7 +527,8 @@ if info and not project_ok():
                                                           key="code_parent")
         split = False
         if info.databases:
-            dbs = ", ".join(f"{n} ({c} files)" for n, _, c in info.databases)
+            dbs = ", ".join(f"{n} ({c} files, {SOURCES[k].label})"
+                            for n, _, c, k in discover.database_sources(info, source))
             st.markdown(f"The code holds **{len(info.databases)} databases**: {dbs}.")
             split = st.radio("Projects", [True, False], horizontal=True,
                              format_func=lambda s: "One project per database (recommended)" if s else "One project for everything")
@@ -532,8 +612,17 @@ def save_to_workspace() -> None:
         st.sidebar.warning(f"Could not save the project to the workspace: {str(e).splitlines()[0][:200]}")
 
 
+# WishBridge SCM: the supply chain view sits next to the migration steps, for every source system
+VIEWS = {"migration": "🌉 Migration", "supply_chain": "🔗 Supply chain"}
+view = st.segmented_control("View", list(VIEWS), format_func=VIEWS.get, default="migration", key="scm_view",
+                            label_visibility="collapsed") or "migration"
 try:
-    ui_for(source_key).run(raw)
+    if view == "supply_chain":
+        from wishbridge.scm import ui as scm_ui  # noqa: E402
+
+        scm_ui.render(ss.project)
+    else:
+        ui_for(source_key).run(raw)
 finally:
     if APP:
         save_to_workspace()  # also when a step stops or reruns the page
