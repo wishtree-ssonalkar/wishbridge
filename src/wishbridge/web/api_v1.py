@@ -234,6 +234,20 @@ def mig_run(name: str, body: RunRequest):
     return _call(migration.start_run, name, body.what, body.recreate, body.ai, body.only, body.steps, body.password)
 
 
+class LoadChanges(BaseModel):
+    changes: dict[str, dict[str, str]]
+
+
+@mig.get("/projects/{name}/load-behavior")
+def mig_load_behavior(name: str, refresh: bool = False):
+    return _call(migration.load_behavior, name, refresh)
+
+
+@mig.put("/projects/{name}/load-behavior")
+def mig_load_behavior_save(name: str, body: LoadChanges):
+    return _call(migration.load_behavior_save, name, body.changes)
+
+
 class ScheduleBody(BaseModel):
     cron: str = ""
     timezone: str = ""

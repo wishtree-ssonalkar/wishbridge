@@ -380,6 +380,19 @@ def _schedule_info(name: str, runs: int = 5) -> dict[str, Any]:
     return info
 
 
+def load_behavior(name: str, refresh: bool = False) -> dict[str, Any]:
+    """What the old ETL does with the data (full reload, append, upsert, incremental ...), read from the code."""
+    folder, raw, cfg = _load(name)
+    lb = _mod(raw, "loadbehavior")
+    return _wrap(lambda: _json_safe(lb.analyze(cfg) if refresh or not lb.saved(cfg) else lb.saved(cfg)))
+
+
+def load_behavior_save(name: str, changes: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """The person's corrections (pattern and key per file); kept when the code is analysed again."""
+    folder, raw, cfg = _load(name)
+    return _wrap(lambda: _json_safe(_mod(raw, "loadbehavior").confirm(cfg, changes)))
+
+
 def schedule_status(name: str) -> dict[str, Any]:
     """The saved timetable of the converted notebooks and their latest runs (the runs are read from the workspace)."""
     return _wrap(_schedule_info, name)

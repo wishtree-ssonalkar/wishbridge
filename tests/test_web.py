@@ -75,3 +75,13 @@ def test_a_forged_email_header_means_nothing_behind_the_login(monkeypatch):
     monkeypatch.setenv("WISHBRIDGE_LOGIN", "password")
     c = TestClient(server.app)
     assert c.get("/api/v1/me", headers={"X-Forwarded-Email": "boss@x.com"}).status_code == 401
+
+
+def test_load_behavior_routes_pass_the_values_on(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(migration, "load_behavior", lambda name, refresh=False: seen.update(get=(name, refresh)) or {"files": []})
+    monkeypatch.setattr(migration, "load_behavior_save", lambda name, changes: seen.update(save=(name, changes)) or {"files": []})
+    base = "/api/v1/migration/projects/demo/load-behavior"
+    assert client.get(base + "?refresh=true").status_code == 200 and seen["get"] == ("demo", True)
+    assert client.put(base, json={"changes": {"a.dtsx": {"pattern": "full", "key": ""}}}).status_code == 200
+    assert seen["save"] == ("demo", {"a.dtsx": {"pattern": "full", "key": ""}})

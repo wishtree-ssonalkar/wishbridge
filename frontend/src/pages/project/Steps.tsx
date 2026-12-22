@@ -8,6 +8,7 @@ import { DatabasePanel } from "./DatabasePanel";
 import { DataView } from "./DataView";
 import { AiProblemPanel } from "./AiAssist";
 import { FixPanel } from "./FixPanel";
+import { LoadBehaviorPanel } from "./LoadBehaviorPanel";
 import { SchedulePanel } from "./SchedulePanel";
 import { SettingsForm } from "./SettingsForm";
 import { SharePanel } from "./SharePanel";
@@ -179,6 +180,7 @@ export function RunStep({ o, reload, onNext }: { o: Overview; reload: () => void
           Everything is saved in the zip. <a href={api.packageUrl(o.name)}>⬇ Download the zip</a>
         </Alert>
       )}
+      {!running && o.phase === "code-migration" && <LoadBehaviorPanel name={o.name} />}
       {!running && o.phase === "code-migration" && <SchedulePanel name={o.name} />}
       {last && o.has_results && <Next label="Next: see the report →" onClick={onNext} />}
     </>

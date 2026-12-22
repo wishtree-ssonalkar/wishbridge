@@ -306,6 +306,12 @@ export type AiBatch =
 export type AiQuestion = { running: boolean; seconds: number; items: { id: string; q: string; file: string; answer: string; status: string; seconds: number; diff: string; can_use: boolean }[] };
 export type AiProblem = { state: "none" | "running" | "ok" | "failed" | "signin"; seconds?: number; notes?: string; actions?: { type: string; text: string; why?: string }[] };
 
+export type LoadRow = {
+  file: string; pattern: string; detected: string; confirmed?: boolean; evidence: string[]; key: string; window_days: number | null;
+  reads: string[]; writes: string[]; sources: string[]; scheduled_in_code: boolean;
+};
+export type LoadBehavior = { files: LoadRow[]; counts: Record<string, number>; patterns: Record<string, string>; schedule_in_code: string[]; note: string };
+
 export type ScheduleRun = { run_id: number; started: number | null; state: string; result: string; url: string };
 export type ScheduleInfo = {
   scheduled: boolean; job_id?: number; url?: string; cron?: string; timezone?: string; paused?: boolean; tasks?: number;
@@ -313,6 +319,8 @@ export type ScheduleInfo = {
 };
 
 export const migration = {
+  loadBehavior: (name: string, refresh = false) => request<LoadBehavior>(`${mig(name)}/load-behavior${refresh ? "?refresh=true" : ""}`),
+  saveLoadBehavior: (name: string, changes: Record<string, { pattern: string; key: string }>) => request<LoadBehavior>(`${mig(name)}/load-behavior`, put({ changes })),
   schedule: (name: string) => request<ScheduleInfo>(`${mig(name)}/schedule`),
   saveSchedule: (name: string, body: { cron: string; timezone: string; enabled: boolean; allow_prod?: boolean }) => request<ScheduleInfo>(`${mig(name)}/schedule`, put(body)),
   setSchedulePaused: (name: string, paused: boolean) => request<ScheduleInfo>(`${mig(name)}/schedule/paused`, put({ paused })),
