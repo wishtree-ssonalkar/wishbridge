@@ -238,8 +238,20 @@ def push(folder: str | Path, w=None, force: bool = False) -> bool:
 SHARE_WITH_ENV = "WISHBRIDGE_SHARE_WITH"
 
 
+import contextvars
+
+_viewer: contextvars.ContextVar[str] = contextvars.ContextVar("wishbridge_viewer", default="")
+
+
+def set_viewer(email: str) -> None:
+    """The web server calls this for each request, so the person is known wherever the work runs."""
+    _viewer.set((email or "").strip())
+
+
 def viewer_email() -> str:
     """The person using the app (Databricks Apps passes their e-mail with every request)."""
+    if _viewer.get():
+        return _viewer.get()
     try:
         import streamlit as st
 

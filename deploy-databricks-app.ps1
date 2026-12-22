@@ -105,6 +105,18 @@ Copy-Item (Join-Path $repo "app.yaml"), (Join-Path $repo "requirements.txt") $st
 Copy-Item (Join-Path $repo "databricks_app") (Join-Path $stage "databricks_app") -Recurse
 New-Item -ItemType Directory -Path (Join-Path $stage "src") -Force | Out-Null
 Copy-Item (Join-Path $repo "src\wishbridge") (Join-Path $stage "src\wishbridge") -Recurse
+# the React screens: built once (needs Node.js), served by the app at /app/
+$dist = Join-Path $repo "frontend\dist\index.html"
+$front = Join-Path $repo "frontend"
+if (Get-Command npm -ErrorAction SilentlyContinue) {
+    Push-Location $front
+    try {
+        if (-not (Test-Path "node_modules")) { npm install --no-audit --no-fund | Out-Null }
+        npm run build | Out-Null
+    } finally { Pop-Location }
+}
+if (-not (Test-Path $dist)) { throw "The screens are not built: run 'npm install; npm run build' in frontend\ (needs Node.js)." }
+Copy-Item (Join-Path $repo "frontend\dist") (Join-Path $stage "frontend\dist") -Recurse -Force
 Get-ChildItem $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 # this workspace's values over the defaults in app.yaml
 $yaml = Join-Path $stage "app.yaml"
@@ -132,5 +144,5 @@ Write-Host "6/6 Deploy and start (a few minutes)..."
 Dbx @("apps", "deploy", $AppName, "--source-code-path", $remote) | Out-Null
 $url = (Dbx @("apps", "get", $AppName, "-o", "json") | ConvertFrom-Json).url
 Write-Host ""
-Write-Host "WishBridge is running: $url" -ForegroundColor Green
+Write-Host "WishBridge is running: $url/app/" -ForegroundColor Green
 Write-Host "Give people access in Databricks: Compute > Apps > $AppName > Permissions (CAN USE)."

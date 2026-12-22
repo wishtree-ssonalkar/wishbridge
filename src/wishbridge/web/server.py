@@ -19,6 +19,26 @@ ROOT = Path(__file__).resolve().parents[3]  # the repository (a checkout); the b
 DIST = ROOT / "frontend" / "dist"
 
 app = FastAPI(title="Wishtree WishBridge", docs_url=None, redoc_url=None)
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    from .. import hosting
+
+    if hosting.is_app():  # analyze and convert in the app: installs the toolkit in the background, once per start
+        from .. import toolkit_setup
+
+        toolkit_setup.ensure_started()
+
+
+@app.middleware("http")
+async def _who(request, call_next):
+    from .. import hosting, modules
+
+    hosting.set_viewer(modules.person_email(request.headers))
+    return await call_next(request)
+
+
 app.include_router(api_v1.router)  # the JSON API any UI talks to
 
 if (DIST / "index.html").is_file():
