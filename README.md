@@ -260,3 +260,15 @@ pytest
 WishBridge calls LakeBridge as an external CLI and does not redistribute it. LakeBridge is licensed under the
 Databricks License, which permits use only in connection with Databricks services; WishBridge is intended for
 migrations to Databricks and is used the same way.
+
+## The web app (React) and scheduling the converted ETL
+
+`wishbridge web` opens WishBridge's own web app at http://localhost:8501/app/ : the same look as the Supply Chain Suite,
+but it stands on its own (no dependency on the suite). Install the extras once (`pip install -e ".[web]"`) and build the
+screens once (`cd frontend && npm install && npm run build`), or double-click `Start WishBridge Web.cmd`.
+The Streamlit app (`wishbridge ui`) still works.
+
+In **Code migration → Deploy**, the panel *Run the ETL on a timetable* creates one Databricks job that runs the converted
+notebooks in order. It is created switched off; you pick how often (hourly, daily, weekdays, weekly, monthly or your own
+cron) and the time zone, switch it on, and can *Run now* and see the latest runs. The same from the command line:
+`wishbridge schedule --preset daily --timezone Asia/Kolkata --enable`.

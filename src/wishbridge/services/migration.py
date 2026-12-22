@@ -369,6 +369,41 @@ def copy_results(name: str) -> list[dict[str, Any]]:
             for t in ld.get("tables", [])] if ld.get("executed") else []
 
 
+# ----------------------------------------------------------------- run the converted ETL on a timetable
+
+def _schedule_info(name: str, runs: int = 5) -> dict[str, Any]:
+    folder, raw, cfg = _load(name)
+    sch = _mod(raw, "schedule")
+    info = _json_safe(sch.status(cfg, runs))
+    info["presets"] = [{"key": k, "cron": c, "label": label} for k, (c, label) in sch.PRESETS.items()]
+    info["default_cron"], info["default_timezone"] = sch.DEFAULT_CRON, sch.DEFAULT_TIMEZONE
+    return info
+
+
+def schedule_status(name: str) -> dict[str, Any]:
+    """The saved timetable of the converted notebooks and their latest runs (the runs are read from the workspace)."""
+    return _wrap(_schedule_info, name)
+
+
+def schedule_save(name: str, cron: str, timezone: str, enabled: bool, allow_prod: bool = False) -> dict[str, Any]:
+    """Create the Databricks job (or change the one made before). It is paused unless the person switches it on."""
+    folder, raw, cfg = _load(name)
+    sch = _mod(raw, "schedule")
+    _wrap(sch.run_schedule, cfg, cron or sch.DEFAULT_CRON, timezone or sch.DEFAULT_TIMEZONE, not enabled, allow_prod)
+    return _wrap(_schedule_info, name)
+
+
+def schedule_pause(name: str, paused: bool) -> dict[str, Any]:
+    folder, raw, cfg = _load(name)
+    _wrap(_mod(raw, "schedule").set_paused, cfg, paused)
+    return _wrap(_schedule_info, name)
+
+
+def schedule_run_now(name: str) -> dict[str, Any]:
+    folder, raw, cfg = _load(name)
+    return _wrap(_mod(raw, "schedule").run_now, cfg)
+
+
 def failed_targets(name: str) -> list[str]:
     folder, raw, cfg = _load(name)
     return _mapping_mod(raw).again_targets(_mod(raw, "state").load_state(cfg))

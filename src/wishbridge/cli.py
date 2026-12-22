@@ -202,6 +202,34 @@ def ui(project: str | None, port: int, host: str, no_browser: bool) -> None:
     subprocess.run(args)
 
 
+@main.command()
+@click.option("--port", default=None, type=int, help="Port for the app (default 8501, or the one Databricks gives an App).")
+@click.option("--host", default=None, help="Address to listen on. Default: this computer only (0.0.0.0 inside a Databricks App).")
+@click.option("--no-browser", is_flag=True, help="Don't open a browser (e.g. on a server).")
+def web(port: int | None, host: str | None, no_browser: bool) -> None:
+    """Open WishBridge's own web app (the React screens) in your browser."""
+    import os
+    import threading
+    import webbrowser
+
+    try:
+        import uvicorn
+    except ImportError:
+        _fail('The web app needs FastAPI and uvicorn: pip install -e ".[web]"')
+    in_app = bool(os.environ.get("DATABRICKS_APP_PORT"))
+    port = port or int(os.environ.get("DATABRICKS_APP_PORT") or 8501)
+    host = host or ("0.0.0.0" if in_app else "127.0.0.1")
+    from .web import server
+
+    if not (server.DIST / "index.html").is_file():
+        click.secho("The screens are not built yet: run `npm install && npm run build` in the frontend/ folder.", fg="yellow")
+    url = f"http://localhost:{port}/app/"
+    click.echo(f"WishBridge: {url}  (Ctrl+C to stop)")
+    if not no_browser and not in_app:
+        threading.Timer(2, lambda: webbrowser.open(url)).start()
+    uvicorn.run(server.app, host=host, port=port, log_level="warning")
+
+
 # --- Project commands: run by the project's warehouse (src/wishbridge/warehouses/<warehouse>/cli.py) ----------
 
 def _project_file(args: list[str]) -> str:
