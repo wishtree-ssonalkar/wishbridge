@@ -115,11 +115,11 @@ export function LoginPage({ setupPage }: { setupPage: boolean }) {
       <aside className="auth-brand">
         <div className="auth-logo">{logo}</div>
         <div className="auth-pitch">
-          <h1>Move your supply chain warehouse to Databricks. Then run it.</h1>
+          <h1>Move your data warehouse to a new platform. Then run it.</h1>
           <ul>
-            <li><span>1</span><div><b>Migrate</b>Assess the code, convert it, copy the data and prove it matches.</div></li>
-            <li><span>2</span><div><b>Understand</b>Stock, orders, suppliers and forecasts on the data you migrated.</div></li>
-            <li><span>3</span><div><b>Decide</b>What to order today, what may run out, and why demand is moving.</div></li>
+            <li><span>1</span><div><b>Assess</b>Read the code, see what converts by itself and what needs a person.</div></li>
+            <li><span>2</span><div><b>Convert</b>Turn the SQL and the ETL into code for the new platform, and deploy it.</div></li>
+            <li><span>3</span><div><b>Migrate</b>Copy the data and prove it matches the old warehouse.</div></li>
           </ul>
         </div>
         <small className="auth-foot">Wishtree Technologies</small>
