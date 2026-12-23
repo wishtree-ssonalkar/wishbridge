@@ -1,55 +1,71 @@
-import { ReactNode, useState } from "react";
+import { ReactNode, useLayoutEffect, useState } from "react";
 import { Me, suite } from "../api/client";
 
 // The name and logo of the product: change them here to re-brand the app.
 export const PRODUCT = { first: "Wishtree", second: "WishBridge" };
 
-const THEMES: [string, string][] = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]];
 function applyTheme(t: string) {
   if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
   else document.documentElement.removeAttribute("data-theme");
 }
 applyTheme(localStorage.getItem("theme") || "auto");
 
-type Nav = { href: string; label: string; show: boolean; active: boolean };
-
+/** The frame of every page: the same header (modules menu, sections, light/dark) and teal/navy look as the Supply Chain Suite
+ *  (the look itself is html.sc360 in theme.css; charts read their colours from the same page). */
 export function Layout({ me, children, here = "" }: { me: Me | null; children: ReactNode; here?: string }) {
   const has = (m: string) => !me || me.modules.includes(m);
-  const items: Nav[] = [
-    { href: "/app/#/", label: "Home", show: true, active: here === "home" },
-    { href: "/app/#/migrate/assessment", label: "Assessment", show: has("assessment"), active: here === "assessment" },
-    { href: "/app/#/migrate/code-migration", label: "Code migration", show: has("code-migration"), active: here === "code-migration" },
-    { href: "/app/#/migrate/data-migration", label: "Data migration", show: has("data-migration"), active: here === "data-migration" },
-    { href: "/app/#/migrate/system", label: "System check", show: true, active: here === "system" },
-  ];
+  const [menu, setMenu] = useState(false);
+  const [theme, setTheme] = useState(localStorage.getItem("theme") || "auto");
+  const pick = (t: string) => { localStorage.setItem("theme", t); setTheme(t); applyTheme(t); };
+  useLayoutEffect(() => {
+    document.documentElement.classList.add("sc360");
+    return () => document.documentElement.classList.remove("sc360");
+  }, []);
   async function signOut() {
     await suite.logout();
     window.location.href = "/login";
   }
-  const [theme, setTheme] = useState(localStorage.getItem("theme") || "auto");
-  const pick = (t: string) => { localStorage.setItem("theme", t); setTheme(t); applyTheme(t); };
+  const nav: [string, string, string, boolean][] = [
+    ["home", "Home", "/app/#/", true],
+    ["assessment", "Assessment", "/app/#/migrate/assessment", has("assessment")],
+    ["code-migration", "Code migration", "/app/#/migrate/code-migration", has("code-migration")],
+    ["data-migration", "Data migration", "/app/#/migrate/data-migration", has("data-migration")],
+    ["system", "System check", "/app/#/migrate/system", true],
+    ["admin", "Admin", "/admin", !!me?.admin],
+  ];
+  const dark = theme === "dark" || (theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const initials = (me?.person ?? "?").split("@")[0].split(/[._-]/).map((p) => p[0]?.toUpperCase() ?? "").slice(0, 2).join("") || "?";
+  const name = (me?.person ?? "").split("@")[0].split(/[._-]/).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
   return (
-    <div className="shell">
-      <header className="appbar">
-        <a className="brand" href="/app/#/" title="Home">
-          <span className="mark" aria-hidden>W</span>
-          <span className="brand-text">{PRODUCT.first} <span>{PRODUCT.second}</span></span>
+    <div className="shell sc-shell">
+      <header className="sc-bar">
+        <div className="sc-menu-wrap">
+          <button type="button" className="sc-burger" aria-label="Open menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><span /><span /><span /></button>
+          {menu && (
+            <>
+              <div className="sc-menu-back" onClick={() => setMenu(false)} />
+              <div className="sc-menu" role="menu">
+                <div className="sc-menu-title">Menu</div>
+                {nav.filter((n) => n[3]).map(([k, label, href]) => <a key={k} href={href} role="menuitem" className={here === k ? "on" : ""}>{label}</a>)}
+                <hr />
+                {me?.person && <div className="sc-profile"><span className="sc-avatar">{initials}</span><span><b>{name}</b><small>Profile</small></span></div>}
+                {me?.person && <button type="button" onClick={signOut}>Sign out</button>}
+              </div>
+            </>
+          )}
+        </div>
+        <a className="sc-brand" href="/app/#/" title="Home">
+          <span className="sc-logo" aria-hidden>W</span>
+          <span><b>{PRODUCT.first}</b><small>{PRODUCT.second}</small></span>
         </a>
-        <nav className="appnav" aria-label="Main">
-          {items.filter((i) => i.show).map((i) => <a key={i.label} className={i.active ? "active" : ""} href={i.href}>{i.label}</a>)}
-          {me?.admin && <a className={here === "admin" ? "active" : ""} href="/admin">Admin</a>}
+        <nav className="sc-nav" aria-label="Main">
+          {nav.filter((n) => n[3]).map(([k, label, href]) => <a key={k} className={here === k ? "active" : ""} href={href}>{label}</a>)}
         </nav>
-        <div className="appbar-right">
-          <div className="theme-pick" role="group" aria-label="Colour theme">
-            {THEMES.map(([k, label]) => <button key={k} type="button" className={theme === k ? "on" : ""} onClick={() => pick(k)} title={k === "auto" ? "Follow the computer's setting" : `${label} theme`}>{label}</button>)}
-          </div>
-          {me?.person && <span className="who" title={me.person}>{me.person}</span>}
-          {me?.person && <button className="btn link" onClick={signOut}>Sign out</button>}
+        <div className="sc-right">
+          <button type="button" className="sc-theme" aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} title={dark ? "Light mode" : "Dark mode"} onClick={() => pick(dark ? "light" : "dark")}>{dark ? "☀" : "☾"}</button>
         </div>
       </header>
-      <div className="content">
-        <main className="page">{children}</main>
-      </div>
+      <div className="content"><main className="page sc-page">{children}</main></div>
     </div>
   );
 }
