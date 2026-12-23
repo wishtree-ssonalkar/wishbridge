@@ -1,0 +1,301 @@
+CustomerId,FullName,Email,Country,IsActive,JoinedOn
+1,Kavya Silva,kavya.silva1@example.com,India,false,2022-10-09
+2,Dev Patel,dev.patel2@example.com,Germany,false,2022-04-15
+3,Kavya Kim,kavya.kim3@example.com,India,false,2023-03-09
+4,Asha Rao,asha.rao4@example.com,India,true,2022-08-27
+5,Ines Costa,ines.costa5@example.com,India,false,2022-07-23
+6,Liam Kim,liam.kim6@example.com,United States,true,2023-04-05
+7,Jonas Nakamura,jonas.nakamura7@example.com,Norway,true,2024-02-17
+8,Chloé O'Neil,chloé.oneil8@example.com,Brazil,true,2022-06-09
+9,Dev Haugen,dev.haugen9@example.com,India,true,2023-01-25
+10,Bruno Haugen,bruno.haugen10@example.com,Norway,true,2023-09-11
+11,Elena Rao,elena.rao11@example.com,Japan,true,2023-07-04
+12,Bruno O'Neil,bruno.oneil12@example.com,India,false,2022-10-28
+13,Kavya Costa,kavya.costa13@example.com,Norway,true,2023-08-15
+14,Dev Silva,dev.silva14@example.com,India,false,2022-08-22
+15,Elena Silva,elena.silva15@example.com,Norway,true,2024-06-06
+16,Bruno O'Neil,bruno.oneil16@example.com,Brazil,true,2023-10-13
+17,Farid Müller,,Brazil,true,2022-08-03
+18,Kavya Nakamura,kavya.nakamura18@example.com,Japan,false,2023-10-26
+19,Bruno Costa,bruno.costa19@example.com,Japan,true,2023-07-01
+20,Liam Patel,liam.patel20@example.com,Germany,true,2023-01-24
+21,Elena Kim,elena.kim21@example.com,Germany,false,2022-11-29
+22,Asha Patel,asha.patel22@example.com,Norway,true,2024-04-04
+23,Farid O'Neil,farid.oneil23@example.com,Brazil,true,2022-08-05
+24,Jonas Haugen,jonas.haugen24@example.com,Germany,false,2023-05-27
+25,Greta Traoré,greta.traoré25@example.com,Germany,true,2022-05-23
+26,Dev Kim,dev.kim26@example.com,Côte d'Ivoire,true,2024-02-04
+27,Jonas O'Neil,jonas.oneil27@example.com,Côte d'Ivoire,true,2023-01-06
+28,Dev Müller,dev.müller28@example.com,Côte d'Ivoire,true,2022-04-04
+29,Asha Silva,asha.silva29@example.com,Germany,false,2022-06-13
+30,Kavya O'Neil,kavya.oneil30@example.com,Côte d'Ivoire,true,2023-01-30
+31,Greta Costa,greta.costa31@example.com,United States,false,2022-09-15
+32,Ines Rao,ines.rao32@example.com,Japan,false,2022-04-28
+33,Kavya Kim,kavya.kim33@example.com,Norway,true,2024-02-27
+34,Kavya Haugen,,India,true,2023-03-22
+35,Chloé Traoré,chloé.traoré35@example.com,India,false,2024-06-15
+36,Liam Nakamura,liam.nakamura36@example.com,Côte d'Ivoire,true,2023-06-04
+37,Bruno Nakamura,bruno.nakamura37@example.com,Norway,false,2023-06-04
+38,Jonas Patel,jonas.patel38@example.com,Germany,true,2024-02-20
+39,Chloé Kim,chloé.kim39@example.com,Norway,false,2024-07-29
+40,Asha Costa,asha.costa40@example.com,Brazil,true,2022-01-20
+41,Bruno Haugen,bruno.haugen41@example.com,Norway,true,2022-09-03
+42,Asha Patel,asha.patel42@example.com,Côte d'Ivoire,true,2022-03-29
+43,Liam Traoré,liam.traoré43@example.com,Norway,true,2024-02-18
+44,Ines Müller,ines.müller44@example.com,Germany,false,2023-05-02
+45,Ines Müller,ines.müller45@example.com,Brazil,false,2024-06-12
+46,Jonas O'Neil,jonas.oneil46@example.com,Germany,false,2024-02-13
+47,Liam Patel,liam.patel47@example.com,Japan,true,2023-02-13
+48,Kavya Haugen,kavya.haugen48@example.com,United States,false,2023-04-08
+49,Bruno Patel,bruno.patel49@example.com,Germany,true,2022-12-13
+50,Asha Costa,asha.costa50@example.com,Côte d'Ivoire,true,2023-08-26
+51,Dev Rao,,India,false,2023-10-09
+52,Asha Patel,asha.patel52@example.com,India,true,2024-05-30
+53,Farid Silva,farid.silva53@example.com,Côte d'Ivoire,true,2022-10-13
+54,Kavya Traoré,kavya.traoré54@example.com,Germany,false,2022-05-16
+55,Liam Costa,liam.costa55@example.com,Côte d'Ivoire,true,2022-09-06
+56,Hiro O'Neil,hiro.oneil56@example.com,Germany,true,2022-04-10
+57,Kavya O'Neil,kavya.oneil57@example.com,Brazil,true,2023-02-25
+58,Hiro Rao,hiro.rao58@example.com,Japan,false,2023-10-24
+59,Bruno Rao,bruno.rao59@example.com,United States,false,2022-12-14
+60,Bruno Patel,bruno.patel60@example.com,Germany,true,2023-07-04
+61,Hiro Müller,hiro.müller61@example.com,United States,true,2022-10-13
+62,Hiro Patel,hiro.patel62@example.com,Norway,true,2023-03-30
+63,Ines Silva,ines.silva63@example.com,India,false,2023-07-08
+64,Asha Silva,asha.silva64@example.com,Norway,true,2022-06-20
+65,Greta Traoré,greta.traoré65@example.com,United States,true,2024-06-04
+66,Greta Rao,greta.rao66@example.com,Germany,true,2022-01-03
+67,Greta Nakamura,greta.nakamura67@example.com,Norway,true,2022-10-20
+68,Greta Kim,,Japan,false,2023-05-14
+69,Chloé Patel,chloé.patel69@example.com,Brazil,true,2024-09-18
+70,Asha Costa,asha.costa70@example.com,Japan,false,2022-03-04
+71,Liam Haugen,liam.haugen71@example.com,India,true,2023-08-22
+72,Hiro Kim,hiro.kim72@example.com,Norway,false,2022-06-11
+73,Asha Kim,asha.kim73@example.com,India,true,2022-03-12
+74,Jonas Silva,jonas.silva74@example.com,Japan,true,2023-02-18
+75,Bruno Costa,bruno.costa75@example.com,Germany,false,2023-09-01
+76,Asha Costa,asha.costa76@example.com,India,true,2023-11-05
+77,Jonas Costa,jonas.costa77@example.com,Côte d'Ivoire,true,2024-08-15
+78,Elena Patel,elena.patel78@example.com,Japan,false,2022-11-18
+79,Dev Nakamura,dev.nakamura79@example.com,United States,true,2023-11-19
+80,Kavya Nakamura,kavya.nakamura80@example.com,United States,true,2024-08-09
+81,Bruno Rao,bruno.rao81@example.com,United States,false,2023-07-31
+82,Bruno Silva,bruno.silva82@example.com,Côte d'Ivoire,true,2023-06-03
+83,Elena Müller,elena.müller83@example.com,Brazil,true,2024-06-19
+84,Dev Haugen,dev.haugen84@example.com,Brazil,true,2023-03-25
+85,Ines Nakamura,,Côte d'Ivoire,false,2023-06-26
+86,Asha Kim,asha.kim86@example.com,Brazil,false,2022-04-17
+87,Chloé Nakamura,chloé.nakamura87@example.com,India,true,2024-01-31
+88,Ines Müller,ines.müller88@example.com,Brazil,true,2023-09-12
+89,Dev Haugen,dev.haugen89@example.com,Germany,false,2023-10-12
+90,Elena Kim,elena.kim90@example.com,United States,true,2024-07-16
+91,Asha Silva,asha.silva91@example.com,Japan,true,2024-04-29
+92,Elena Rao,elena.rao92@example.com,India,true,2024-02-29
+93,Chloé Nakamura,chloé.nakamura93@example.com,Germany,false,2023-03-29
+94,Ines O'Neil,ines.oneil94@example.com,Côte d'Ivoire,true,2022-04-25
+95,Bruno Müller,bruno.müller95@example.com,Côte d'Ivoire,true,2024-05-04
+96,Farid Costa,farid.costa96@example.com,Côte d'Ivoire,true,2023-03-17
+97,Chloé Rao,chloé.rao97@example.com,Brazil,true,2024-07-09
+98,Asha Haugen,asha.haugen98@example.com,Germany,false,2022-09-13
+99,Kavya Silva,kavya.silva99@example.com,Brazil,false,2024-06-24
+100,Greta Costa,greta.costa100@example.com,Japan,true,2024-08-05
+101,Dev Müller,dev.müller101@example.com,Norway,true,2024-06-21
+102,Greta Rao,,Germany,false,2024-08-04
+103,Farid O'Neil,farid.oneil103@example.com,Norway,false,2024-06-03
+104,Liam Patel,liam.patel104@example.com,Brazil,true,2024-03-17
+105,Liam Silva,liam.silva105@example.com,United States,true,2024-05-29
+106,Hiro Patel,hiro.patel106@example.com,Germany,true,2022-12-25
+107,Elena Patel,elena.patel107@example.com,Germany,true,2023-11-07
+108,Dev O'Neil,dev.oneil108@example.com,Brazil,true,2024-06-04
+109,Bruno Nakamura,bruno.nakamura109@example.com,Brazil,false,2023-06-06
+110,Greta Kim,greta.kim110@example.com,Brazil,true,2022-04-29
+111,Elena Müller,elena.müller111@example.com,Côte d'Ivoire,true,2022-02-09
+112,Bruno Costa,bruno.costa112@example.com,United States,true,2024-01-17
+113,Farid O'Neil,farid.oneil113@example.com,Côte d'Ivoire,false,2022-04-29
+114,Greta Costa,greta.costa114@example.com,Germany,true,2022-02-15
+115,Liam O'Neil,liam.oneil115@example.com,India,false,2024-08-05
+116,Ines Patel,ines.patel116@example.com,Brazil,true,2022-03-13
+117,Kavya Haugen,kavya.haugen117@example.com,Côte d'Ivoire,true,2023-11-11
+118,Bruno Nakamura,bruno.nakamura118@example.com,Côte d'Ivoire,true,2023-11-14
+119,Greta Haugen,,United States,false,2022-10-30
+120,Ines Müller,ines.müller120@example.com,Germany,true,2023-11-12
+121,Greta Müller,greta.müller121@example.com,Côte d'Ivoire,false,2022-11-05
+122,Greta Kim,greta.kim122@example.com,Norway,true,2022-11-08
+123,Elena Patel,elena.patel123@example.com,United States,false,2023-09-14
+124,Kavya Haugen,kavya.haugen124@example.com,United States,true,2023-03-29
+125,Kavya Patel,kavya.patel125@example.com,Côte d'Ivoire,true,2024-03-23
+126,Liam Müller,liam.müller126@example.com,Japan,true,2022-10-18
+127,Ines Costa,ines.costa127@example.com,Brazil,true,2024-04-18
+128,Dev Nakamura,dev.nakamura128@example.com,Germany,true,2022-05-31
+129,Asha Rao,asha.rao129@example.com,Germany,true,2023-09-18
+130,Bruno Traoré,bruno.traoré130@example.com,United States,false,2023-08-13
+131,Dev O'Neil,dev.oneil131@example.com,United States,true,2022-09-07
+132,Chloé Rao,chloé.rao132@example.com,Norway,true,2024-03-08
+133,Greta Patel,greta.patel133@example.com,Germany,false,2023-06-15
+134,Hiro Rao,hiro.rao134@example.com,Côte d'Ivoire,true,2024-07-28
+135,Bruno Traoré,bruno.traoré135@example.com,Germany,true,2023-11-15
+136,Ines Kim,,Côte d'Ivoire,true,2024-08-30
+137,Hiro Costa,hiro.costa137@example.com,Norway,false,2024-07-02
+138,Ines O'Neil,ines.oneil138@example.com,Norway,false,2023-04-02
+139,Chloé Traoré,chloé.traoré139@example.com,United States,true,2024-02-09
+140,Dev Nakamura,dev.nakamura140@example.com,Norway,false,2023-05-12
+141,Kavya Patel,kavya.patel141@example.com,Brazil,true,2022-03-21
+142,Liam Nakamura,liam.nakamura142@example.com,Germany,true,2022-12-10
+143,Farid Kim,farid.kim143@example.com,India,true,2022-06-04
+144,Dev O'Neil,dev.oneil144@example.com,Japan,true,2023-12-25
+145,Dev Silva,dev.silva145@example.com,United States,true,2022-12-05
+146,Ines Traoré,ines.traoré146@example.com,United States,true,2022-07-31
+147,Greta O'Neil,greta.oneil147@example.com,Norway,false,2024-08-26
+148,Liam Rao,liam.rao148@example.com,Norway,false,2023-01-25
+149,Hiro Rao,hiro.rao149@example.com,Brazil,true,2024-02-11
+150,Greta O'Neil,greta.oneil150@example.com,Côte d'Ivoire,false,2024-01-23
+151,Ines Costa,ines.costa151@example.com,Germany,true,2022-08-13
+152,Elena O'Neil,elena.oneil152@example.com,United States,true,2023-02-03
+153,Farid O'Neil,,Japan,true,2024-05-10
+154,Hiro Müller,hiro.müller154@example.com,Côte d'Ivoire,false,2022-01-28
+155,Greta Costa,greta.costa155@example.com,Côte d'Ivoire,false,2022-01-28
+156,Bruno O'Neil,bruno.oneil156@example.com,Germany,true,2022-07-06
+157,Asha Nakamura,asha.nakamura157@example.com,United States,true,2022-08-05
+158,Hiro Haugen,hiro.haugen158@example.com,Brazil,true,2022-10-12
+159,Greta Nakamura,greta.nakamura159@example.com,Norway,true,2023-04-27
+160,Asha Kim,asha.kim160@example.com,India,true,2022-08-18
+161,Kavya Silva,kavya.silva161@example.com,Norway,false,2022-02-11
+162,Asha Patel,asha.patel162@example.com,Germany,true,2023-09-29
+163,Chloé Patel,chloé.patel163@example.com,Germany,true,2023-11-17
+164,Bruno Costa,bruno.costa164@example.com,Germany,true,2023-12-18
+165,Elena Haugen,elena.haugen165@example.com,Germany,false,2023-09-14
+166,Liam Silva,liam.silva166@example.com,Norway,true,2024-09-14
+167,Elena Silva,elena.silva167@example.com,Côte d'Ivoire,true,2024-08-09
+168,Elena Costa,elena.costa168@example.com,Japan,true,2023-02-11
+169,Liam Patel,liam.patel169@example.com,India,false,2023-12-09
+170,Kavya Patel,,India,false,2024-03-02
+171,Elena Costa,elena.costa171@example.com,Norway,true,2024-03-26
+172,Jonas Rao,jonas.rao172@example.com,Brazil,false,2023-03-15
+173,Kavya Haugen,kavya.haugen173@example.com,India,false,2023-10-26
+174,Farid Rao,farid.rao174@example.com,Norway,true,2024-04-22
+175,Hiro Silva,hiro.silva175@example.com,United States,true,2023-10-13
+176,Hiro Müller,hiro.müller176@example.com,United States,true,2024-01-22
+177,Ines Nakamura,ines.nakamura177@example.com,Côte d'Ivoire,false,2024-03-04
+178,Hiro Traoré,hiro.traoré178@example.com,United States,false,2023-08-30
+179,Elena Haugen,elena.haugen179@example.com,Norway,true,2024-04-30
+180,Bruno Nakamura,bruno.nakamura180@example.com,United States,true,2024-02-08
+181,Hiro Costa,hiro.costa181@example.com,Côte d'Ivoire,false,2023-01-24
+182,Farid Rao,farid.rao182@example.com,United States,true,2022-07-06
+183,Hiro Patel,hiro.patel183@example.com,Brazil,true,2022-12-15
+184,Elena Costa,elena.costa184@example.com,Japan,true,2023-07-24
+185,Asha Kim,asha.kim185@example.com,Germany,true,2022-09-05
+186,Liam O'Neil,liam.oneil186@example.com,United States,false,2024-02-16
+187,Dev Traoré,,Japan,false,2023-05-18
+188,Hiro Rao,hiro.rao188@example.com,India,true,2022-08-15
+189,Greta Patel,greta.patel189@example.com,Brazil,false,2023-08-19
+190,Farid Traoré,farid.traoré190@example.com,Côte d'Ivoire,false,2022-12-19
+191,Greta Kim,greta.kim191@example.com,Brazil,true,2023-12-21
+192,Hiro Nakamura,hiro.nakamura192@example.com,Brazil,true,2022-08-25
+193,Bruno Patel,bruno.patel193@example.com,Brazil,true,2024-01-31
+194,Ines Müller,ines.müller194@example.com,Germany,true,2024-01-27
+195,Hiro Nakamura,hiro.nakamura195@example.com,Japan,false,2024-09-27
+196,Ines Costa,ines.costa196@example.com,Brazil,true,2024-05-02
+197,Dev Nakamura,dev.nakamura197@example.com,Germany,true,2022-07-03
+198,Elena Rao,elena.rao198@example.com,Japan,false,2022-05-10
+199,Elena Rao,elena.rao199@example.com,India,false,2022-10-27
+200,Liam Müller,liam.müller200@example.com,Japan,true,2022-04-16
+201,Asha Costa,asha.costa201@example.com,Brazil,true,2023-05-06
+202,Hiro Haugen,hiro.haugen202@example.com,Germany,true,2022-09-16
+203,Hiro Silva,hiro.silva203@example.com,Norway,true,2023-02-15
+204,Hiro Silva,,Côte d'Ivoire,false,2023-12-04
+205,Asha Müller,asha.müller205@example.com,Germany,false,2024-08-29
+206,Elena Silva,elena.silva206@example.com,Germany,true,2023-07-26
+207,Greta Costa,greta.costa207@example.com,Côte d'Ivoire,false,2022-08-20
+208,Ines O'Neil,ines.oneil208@example.com,United States,true,2022-11-01
+209,Jonas O'Neil,jonas.oneil209@example.com,Brazil,false,2023-09-28
+210,Asha Costa,asha.costa210@example.com,Japan,true,2024-08-28
+211,Dev Patel,dev.patel211@example.com,Brazil,false,2022-03-25
+212,Chloé Patel,chloé.patel212@example.com,Germany,false,2022-03-18
+213,Chloé Rao,chloé.rao213@example.com,United States,true,2023-12-07
+214,Jonas Traoré,jonas.traoré214@example.com,Brazil,true,2022-08-26
+215,Elena Nakamura,elena.nakamura215@example.com,Japan,true,2022-03-14
+216,Kavya Patel,kavya.patel216@example.com,Brazil,false,2023-08-27
+217,Kavya Patel,kavya.patel217@example.com,United States,true,2023-07-12
+218,Dev Müller,dev.müller218@example.com,Brazil,true,2022-03-15
+219,Asha Müller,asha.müller219@example.com,Norway,true,2023-09-02
+220,Liam Costa,liam.costa220@example.com,Brazil,true,2022-05-08
+221,Hiro Nakamura,,Japan,true,2024-08-23
+222,Elena Kim,elena.kim222@example.com,Côte d'Ivoire,true,2023-03-25
+223,Bruno Costa,bruno.costa223@example.com,India,true,2024-01-23
+224,Farid Costa,farid.costa224@example.com,Brazil,true,2022-04-04
+225,Dev Costa,dev.costa225@example.com,Côte d'Ivoire,true,2024-02-23
+226,Kavya Nakamura,kavya.nakamura226@example.com,Côte d'Ivoire,true,2024-02-21
+227,Chloé Traoré,chloé.traoré227@example.com,Côte d'Ivoire,false,2023-03-29
+228,Elena Müller,elena.müller228@example.com,Côte d'Ivoire,true,2023-10-13
+229,Hiro Silva,hiro.silva229@example.com,United States,true,2023-02-23
+230,Farid Haugen,farid.haugen230@example.com,Japan,true,2024-05-28
+231,Chloé Haugen,chloé.haugen231@example.com,United States,false,2023-05-23
+232,Elena O'Neil,elena.oneil232@example.com,Norway,false,2022-02-07
+233,Hiro Silva,hiro.silva233@example.com,Brazil,true,2022-11-28
+234,Bruno O'Neil,bruno.oneil234@example.com,Norway,false,2024-04-24
+235,Asha Kim,asha.kim235@example.com,United States,true,2022-02-25
+236,Dev Kim,dev.kim236@example.com,Brazil,false,2024-02-14
+237,Hiro Traoré,hiro.traoré237@example.com,Norway,true,2022-07-28
+238,Elena Kim,,Germany,true,2023-03-25
+239,Liam Traoré,liam.traoré239@example.com,India,true,2024-09-23
+240,Kavya Costa,kavya.costa240@example.com,Norway,true,2023-12-28
+241,Chloé Nakamura,chloé.nakamura241@example.com,Côte d'Ivoire,true,2023-07-20
+242,Greta Silva,greta.silva242@example.com,Germany,true,2023-04-18
+243,Bruno Müller,bruno.müller243@example.com,United States,false,2022-10-26
+244,Ines Nakamura,ines.nakamura244@example.com,United States,true,2023-04-29
+245,Dev Traoré,dev.traoré245@example.com,Côte d'Ivoire,true,2023-01-28
+246,Dev Costa,dev.costa246@example.com,Côte d'Ivoire,false,2024-06-19
+247,Chloé Silva,chloé.silva247@example.com,Brazil,true,2022-12-15
+248,Ines Nakamura,ines.nakamura248@example.com,Norway,true,2022-10-17
+249,Liam Nakamura,liam.nakamura249@example.com,Norway,false,2023-08-17
+250,Kavya Traoré,kavya.traoré250@example.com,Norway,true,2023-04-03
+251,Ines Traoré,ines.traoré251@example.com,Brazil,true,2023-07-20
+252,Ines O'Neil,ines.oneil252@example.com,United States,true,2024-06-09
+253,Dev Patel,dev.patel253@example.com,Côte d'Ivoire,true,2022-08-28
+254,Greta Rao,greta.rao254@example.com,Brazil,false,2023-04-30
+255,Liam O'Neil,,United States,false,2024-03-22
+256,Kavya Müller,kavya.müller256@example.com,United States,true,2022-05-10
+257,Ines Costa,ines.costa257@example.com,Brazil,true,2024-06-14
+258,Hiro Silva,hiro.silva258@example.com,Côte d'Ivoire,true,2022-01-16
+259,Liam Müller,liam.müller259@example.com,United States,false,2024-09-20
+260,Chloé Silva,chloé.silva260@example.com,United States,true,2022-12-13
+261,Jonas O'Neil,jonas.oneil261@example.com,Japan,true,2024-05-22
+262,Farid Kim,farid.kim262@example.com,United States,true,2023-10-04
+263,Liam Traoré,liam.traoré263@example.com,Norway,false,2022-02-06
+264,Jonas Silva,jonas.silva264@example.com,Germany,false,2023-12-02
+265,Elena Patel,elena.patel265@example.com,Japan,true,2023-03-21
+266,Bruno Silva,bruno.silva266@example.com,United States,true,2023-12-12
+267,Elena Rao,elena.rao267@example.com,India,true,2024-03-26
+268,Asha Nakamura,asha.nakamura268@example.com,Brazil,true,2023-03-18
+269,Chloé Patel,chloé.patel269@example.com,Côte d'Ivoire,true,2023-08-03
+270,Kavya Müller,kavya.müller270@example.com,Germany,true,2022-03-22
+271,Jonas O'Neil,jonas.oneil271@example.com,Côte d'Ivoire,false,2022-09-04
+272,Hiro Costa,,Germany,true,2023-04-18
+273,Kavya Nakamura,kavya.nakamura273@example.com,United States,true,2023-11-14
+274,Asha Traoré,asha.traoré274@example.com,Brazil,false,2023-07-14
+275,Chloé Silva,chloé.silva275@example.com,United States,true,2023-08-25
+276,Elena O'Neil,elena.oneil276@example.com,Japan,true,2023-04-13
+277,Elena Patel,elena.patel277@example.com,United States,true,2022-04-20
+278,Dev O'Neil,dev.oneil278@example.com,Côte d'Ivoire,true,2023-08-12
+279,Elena Nakamura,elena.nakamura279@example.com,India,false,2023-02-10
+280,Elena Rao,elena.rao280@example.com,Côte d'Ivoire,false,2024-03-07
+281,Liam Rao,liam.rao281@example.com,Côte d'Ivoire,false,2023-05-24
+282,Elena Patel,elena.patel282@example.com,Côte d'Ivoire,true,2022-08-13
+283,Kavya Patel,kavya.patel283@example.com,Côte d'Ivoire,true,2023-11-26
+284,Liam Müller,liam.müller284@example.com,Japan,true,2024-07-14
+285,Kavya Rao,kavya.rao285@example.com,Brazil,true,2022-02-04
+286,Jonas Haugen,jonas.haugen286@example.com,Japan,true,2022-04-03
+287,Elena Haugen,elena.haugen287@example.com,Japan,true,2022-06-29
+288,Dev Müller,dev.müller288@example.com,Norway,false,2024-06-16
+289,Farid Kim,,Côte d'Ivoire,true,2024-04-30
+290,Chloé Nakamura,chloé.nakamura290@example.com,Norway,true,2024-09-17
+291,Elena Haugen,elena.haugen291@example.com,Norway,true,2023-04-25
+292,Bruno Müller,bruno.müller292@example.com,Norway,true,2024-05-30
+293,Kavya O'Neil,kavya.oneil293@example.com,Norway,false,2023-01-10
+294,Bruno O'Neil,bruno.oneil294@example.com,India,true,2023-07-04
+295,Bruno Traoré,bruno.traoré295@example.com,Brazil,false,2024-02-06
+296,Kavya Nakamura,kavya.nakamura296@example.com,Côte d'Ivoire,true,2024-04-22
+297,Kavya Haugen,kavya.haugen297@example.com,India,false,2022-08-28
+298,Hiro Rao,hiro.rao298@example.com,Côte d'Ivoire,false,2022-12-02
+299,Jonas Patel,jonas.patel299@example.com,Japan,true,2023-10-13
+300,Hiro Nakamura,hiro.nakamura300@example.com,Japan,true,2022-04-30

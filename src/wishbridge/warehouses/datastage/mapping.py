@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import targets as _targets
 from .config import ProjectConfig
 from .dbx import SqlError, Warehouse
 from .reconcile import _columns
@@ -23,6 +24,13 @@ def source_tables(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[str]:
     """`schema.table` names in the source: from the inventory if there is one, otherwise through the connection."""
     from .state import load_state
 
+    if not _targets.is_databricks(cfg):
+        from . import crosscopy
+
+        try:
+            return crosscopy.source_tables(cfg)
+        except crosscopy.CopyError as e:
+            raise SqlError(str(e)) from e
     if cfg.data_method == "local":  # read the database on this computer itself
         from . import localdb
 
@@ -55,6 +63,10 @@ def source_tables(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[str]:
 
 def target_tables(cfg: ProjectConfig, wh: Warehouse) -> list[str]:
     """`catalog.schema.table` names in the project's target schemas (the test schema and the schema mapping)."""
+    if not _targets.is_databricks(cfg):
+        from . import crosscopy
+
+        return crosscopy.target_tables(cfg)
     schemas = [cfg.target_schema] + [v for v in cfg.schema_map.values() if v]
     out: list[str] = []
     for schema in dict.fromkeys(schemas):
@@ -103,6 +115,8 @@ def compare_columns(source_cols: dict[str, str], target_cols: dict[str, str],
 
 def check(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[dict[str, Any]]:
     """Columns on both sides of every table in data.tables, and whether the copy can run."""
+    if not _targets.is_databricks(cfg):
+        return [{"source": t.source, "target": t.target, "load": t.load, "status": "ready"} for t in cfg.tables]
     wh = wh or Warehouse(cfg)
     out = []
     for t in cfg.tables:
@@ -154,6 +168,10 @@ def preflight(cfg: ProjectConfig, wh: Warehouse | None = None) -> dict[str, Any]
     """Before copying: the source is reachable, every mapped Databricks table exists, and how much there is to copy."""
     from .state import load_state, save_step
 
+    if not _targets.is_databricks(cfg):
+        from . import crosscopy
+
+        return crosscopy.preflight(cfg)
     wh = wh or Warehouse(cfg)
     out: dict[str, Any] = {"source_ok": False, "source_message": "", "tables": []}
     try:

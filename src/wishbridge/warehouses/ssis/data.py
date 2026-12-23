@@ -65,7 +65,10 @@ def run_load(cfg: ProjectConfig, execute: bool = False, allow_prod: bool = False
              progress: Callable[[int, int, str], None] = lambda done, total, table: None) -> dict[str, Any]:
     """Copy the tables. only: copy just these Databricks tables again (the others keep their last result).
     progress(done, total, table) is called before each table."""
-    _targets.require_databricks(cfg, "Copying the data")
+    if not _targets.is_databricks(cfg):  # another platform: the exported files are copied through its own connection
+        from . import crosscopy
+
+        return crosscopy.run_load(cfg, execute, only, progress)
     plan = build_plan(cfg)
     if only:
         wanted = {x.lower() for x in only}

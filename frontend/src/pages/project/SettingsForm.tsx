@@ -32,6 +32,8 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
   const [signHost, setSignHost] = useState("");
   const [signProfile, setSignProfile] = useState("");
   const [signMsg, setSignMsg] = useState<Msg>(null);
+  const [secret, setSecret] = useState("");
+  const [connMsg, setConnMsg] = useState<{ ok: boolean; message: string } | null>(null);
   const [pw, setPw] = useState({ sdb: "", local: "" });
   const [sdbMsg, setSdbMsg] = useState<Msg>(null);
   const [testMsg, setTestMsg] = useState<Msg>(null);
@@ -44,6 +46,9 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
   if (!s) return error ? <Alert kind="bad">{error}</Alert> : <p className="muted">Loading…</p>;
 
   const patch = (p: Partial<FullSettings>) => setS({ ...s, ...p });
+  const connFields = s.connection_fields?.[s.target] ?? [];
+  const connSecret = s.connection_secret?.[s.target] && (s.target !== "fabric" || s.connection.authentication === "service-principal") ? s.connection_secret[s.target] : "";
+  const setConn = (k: string, v: string) => patch({ connection: { ...s.connection, [k]: v } });
   const db = s.databricks;
   const setDb = (k: keyof FullSettings["databricks"], v: string) => patch({ databricks: { ...db, [k]: v } });
   const setData = (p: Partial<FullSettings["data"]>) => patch({ data: { ...s.data, ...p } });
@@ -87,7 +92,8 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     else if (prod) problems.push("Test schema: looks like production");
     if (phase === "data-migration" && !srcDone) problems.push("Source data");
   }
-  const ready = offline || (otherTarget ? phase === "code-migration" : phase === "code-migration" ? wsOk && targetOk : phase === "data-migration" ? srcDone : false);
+  const connMissing = otherTarget && phase === "data-migration" ? [...connFields.filter((f) => f.required && !(s.connection[f.key] || "").trim()).map((f) => f.label), ...(s.data.files_root.trim() ? [] : ["Folder with the exported files"])] : [];
+  const ready = offline || (otherTarget ? connMissing.length === 0 : ( phase === "code-migration" ? wsOk && targetOk : phase === "data-migration" ? srcDone : false));
 
   async function run<T>(key: string, job: () => Promise<T>, done?: (r: T) => void, fail?: (m: string) => void) {
     setBusy(key);
@@ -106,7 +112,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     setErrors([]);
     setBusy("next");
     try {
-      const values: Record<string, unknown> = { target: s!.target, phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
+      const values: Record<string, unknown> = { target: s!.target, connection: s!.connection, phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: otherTarget ? { ...s!.data, method: "files" } : method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
       if (!offline && !otherTarget) values.databricks = { profile: db.profile, host: ws?.host || profile?.host || db.host, warehouse_id: db.warehouse_id, catalog: db.catalog.trim(), schema: db.schema.trim() };
       const r = await migration.saveFull(name, values, !offline && !otherTarget, newCat || cats.length === 0);
       setS(r);
@@ -322,9 +328,42 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
 
       {otherTarget && (
         <Alert>
-          <b>{targetInfo?.label} is a preview target.</b> Go on to <b>Convert</b> to translate the SQL code. ETL jobs and packages, stored procedures and functions are listed for manual work.
-          Creating the tables, running the code and copying the data need the {targetInfo?.label} connection, which is added next; the Databricks workspace settings are not used.
+          <b>{targetInfo?.label} is a preview target.</b> <b>Convert</b> translates the SQL code; ETL jobs and packages, stored procedures and functions are listed for manual work.
+          In <b>Data migration</b>, the tables are created in {targetInfo?.label} and the exported files are copied and compared through the connection below. Deploying and running the converted code stay on Databricks for now.
         </Alert>
+      )}
+
+      {otherTarget && !offline && (
+        <Card>
+          <h3 style={{ marginTop: 0 }}>Connection to {targetInfo?.label} <Help>Where the tables and data go. Nothing here is a password: the password or secret is asked for when you test or copy, and is never saved.</Help></h3>
+          {connFields.map((f) => (
+            <div key={f.key}>
+              <label>{f.label}{f.required && " *"}</label>
+              {f.choices ? (
+                <select value={s.connection[f.key] || f.choices[0][0]} onChange={(e) => setConn(f.key, e.target.value)} aria-label={f.label}>
+                  {f.choices.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                </select>
+              ) : (
+                <input value={s.connection[f.key] || ""} onChange={(e) => setConn(f.key, e.target.value)} aria-label={f.label} autoComplete="off" />
+              )}
+              {f.hint && <p className="hint">{f.hint}</p>}
+            </div>
+          ))}
+          <label>Folder with the exported files{s.target !== "databricks" ? " *" : ""}</label>
+          <input value={s.data.files_root} onChange={(e) => setData({ files_root: e.target.value })} aria-label="Folder with the exported files" placeholder="e.g. D:/exports/my-warehouse" />
+          <p className="hint">One sub-folder per table with .csv or .parquet files, on this computer. The sample project has a <b>data</b> folder like this.</p>
+          {connSecret && (
+            <>
+              <label>{connSecret}</label>
+              <input type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} aria-label={connSecret} />
+              <p className="hint">Used for the test and the copy only; never saved.</p>
+            </>
+          )}
+          <div className="row" style={{ alignItems: "center", marginTop: 8 }}>
+            <button className="btn" disabled={!!busy} onClick={() => run("conn", async () => { await migration.saveFull(name, { connection: s.connection, data: { ...s.data, method: "files" } }); return migration.testConnection(name, secret); }, setConnMsg)}>{busy === "conn" ? "Testing…" : "Test connection"}</button>
+            {connMsg && <span className={connMsg.ok ? "ok" : "bad"} role="status">{connMsg.ok ? "✅ " : "❌ "}{connMsg.message}</span>}
+          </div>
+        </Card>
       )}
 
       {!offline && !otherTarget && (

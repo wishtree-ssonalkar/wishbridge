@@ -176,7 +176,7 @@ def overview(name: str) -> dict[str, Any]:
         "reconcile": rec, "running": bool(runner.is_running(cfg)), "status": status,
         "report": bool(base._report_file(cfg)), "reconvert": bool((st.get("retarget") or {}).get("pending")), "package": base._package_file(name) is not None,
         "mapped": len(h.table_rows(raw)),
-        "target": cfg.target_schema, "source_label": cfg.source.label,
+        "target": cfg.target_schema, "target_label": _mod(raw, "targets").TARGETS[cfg.target].label, "source_label": cfg.source.label,
         "from_package": (folder / "opened_from_package.json").exists(),
         "has_code": bool(_h_files(folder, raw)),
         "has_results": any(k in st for k in ("analyze", "convert", "fit", "deploy", "reconcile")),
@@ -236,6 +236,8 @@ def _mapping_mod(raw: dict):
 
 
 def _wh(cfg, raw):
+    if cfg.target != "databricks":  # another platform: nothing to ask Databricks
+        return None
     return _mod(raw, "dbx").Warehouse(cfg)
 
 
@@ -260,9 +262,13 @@ def map_info(name: str) -> dict[str, Any]:
     folder, raw, cfg = _load(name)
     m = _mapping_mod(raw)
     local = dict(cfg.local_db or {})
+    secret_label = "" if cfg.target == "databricks" else _mod(raw, "connectors").needs_secret(cfg.target, cfg.target_connection)
     return {"data_method": cfg.data_method, "source_catalog": cfg.source_catalog, "target_schema": cfg.target_schema,
             "catalog": cfg.catalog, "load_mode": cfg.load_mode, "rows_per_minute": getattr(m, "ROWS_PER_MINUTE", 0),
-            "needs_password": cfg.data_method == "local" and not local.get("windows_login", True),
+            "needs_password": (cfg.data_method == "local" and not local.get("windows_login", True)) or bool(secret_label),
+            "password_label": secret_label,
+            "target": cfg.target,
+            "target_label": _mod(raw, "targets").TARGETS[cfg.target].label,
             "local_user": local.get("user", ""), "local_server": local.get("server", ""),
             "filters": cfg.data_method in ("federation", "local")}
 
@@ -303,6 +309,7 @@ def _local_password(password: str) -> None:
         from wishbridge.warehouses import module as _module
 
         os.environ[_module("ssis", "localdb").PASSWORD_ENV] = password
+        os.environ[_module("ssis", "connectors").SECRET_ENV] = password  # the target platform's password or secret
 
 
 def propose_mapping(name: str, propose: bool = True) -> dict[str, Any]:
@@ -424,3 +431,12 @@ def failed_targets(name: str) -> list[str]:
 
 def _json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
+
+
+def test_connection(name: str, password: str = "") -> dict[str, Any]:
+    """Settings, Test connection: open the target platform's connection with the saved settings and this password."""
+    folder, raw, cfg = _load(name)
+    if cfg.target == "databricks":
+        raise ServiceError("Databricks has its own workspace check (Settings, Databricks workspace).")
+    c = _mod(raw, "connectors")
+    return c.test_connection(cfg, password or None)

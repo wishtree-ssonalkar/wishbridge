@@ -327,6 +327,11 @@ def mig_preflight(name: str, body: PasswordBody | None = None):
     return _call(migration.preflight, name, body.password if body else "")
 
 
+@mig.post("/projects/{name}/test-connection")
+def mig_test_connection(name: str, body: PasswordBody | None = None):
+    return _call(migration.test_connection, name, body.password if body else "")
+
+
 @mig.get("/projects/{name}/copy-results")
 def mig_copy_results(name: str):
     return {"tables": _call(migration.copy_results, name), "failed": _call(migration.failed_targets, name)}

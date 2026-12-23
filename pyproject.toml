@@ -23,6 +23,11 @@ ai = ["anthropic"]
 ui = ["streamlit>=1.40", "pandas"]
 web = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
 dev = ["pytest>=8"]
+# Drivers for the other target platforms; install only the ones a project needs (pyodbc also needs the "ODBC Driver 18 for SQL Server")
+snowflake = ["snowflake-connector-python"]
+bigquery = ["google-cloud-bigquery"]
+redshift = ["redshift_connector"]
+fabric = ["pyodbc"]
 
 [project.scripts]
 wishbridge = "wishbridge.cli:main"

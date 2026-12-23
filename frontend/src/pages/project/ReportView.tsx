@@ -285,15 +285,15 @@ function DataReport({ d, o, downloads, fullReport, goStep, signoff, aiPanel }: {
   const counts = rec?.counts;
   const problems = [
     ...failed.map((t) => `Copy failed for ${t.source} -> ${t.target}: ${t.error}`),
-    ...(rec ? rec.rows.filter((r) => r.result !== "match").map((r) => `Source vs Databricks for ${r.table}: ${r.result} - ${r.details}`) : []),
+    ...(rec ? rec.rows.filter((r) => r.result !== "match").map((r) => `Source vs ${o.target_label || "Databricks"} for ${r.table}: ${r.result} - ${r.details}`) : []),
   ];
   const targets = [...failed.map((t) => t.target), ...(rec ? rec.rows.filter((r) => r.result !== "match").map((r) => r.table) : [])];
   return (
     <>
       <Metrics items={[["Tables copied", `${loaded.length}/${d.load.tables.length}`], ["Rows copied", n(loaded.reduce((a, t) => a + (t.rows ?? 0), 0))], ["Failed", failed.length], ["Match the source", rec ? `${rec.summary.matched}/${rec.summary.tables}` : "—"]]} />
       {failed.length > 0 ? <Alert kind="bad"><b>{failed.length} table(s) were not copied</b> — see the errors below, fix the mapping and copy again.</Alert>
-        : rec && !differ ? <Alert kind="ok"><b>✅ Migration complete.</b> The code is in Databricks and every copied table matches the source (row counts, numeric totals and checksums). Download the reports and everything in one zip below, then make the sign-off file for the client.</Alert>
-        : rec ? <Alert kind="bad"><b>{differ} table(s) differ from the source</b> — see <i>Source vs Databricks</i> below.</Alert>
+        : rec && !differ ? <Alert kind="ok"><b>✅ Migration complete.</b> The data is in {o.target_label || "Databricks"} and every copied table matches the source (row counts, numeric totals and checksums). Download the reports and everything in one zip below, then make the sign-off file for the client.</Alert>
+        : rec ? <Alert kind="bad"><b>{differ} table(s) differ from the source</b> — see <i>Source vs {o.target_label || "Databricks"}</i> below.</Alert>
         : <Alert>The comparison with the source has not run yet.</Alert>}
       {(failed.length > 0 || differ > 0) && <div className="row"><button className="btn primary" onClick={() => goStep("data")}>Back to Map the data →</button></div>}
       {downloads}
@@ -306,7 +306,7 @@ function DataReport({ d, o, downloads, fullReport, goStep, signoff, aiPanel }: {
       <More title="Copied tables" open={failed.length > 0}>
         <Table cols={["source", "Databricks table", "status", "rows", "error"]} rows={d.load.tables.map((t) => [t.source, t.target, t.status, t.rows, t.error])} />
       </More>
-      {rec && <More title="Source vs Databricks" open={differ > 0}><Table cols={["table", "result", "details"]} rows={rec.rows.map((x) => [x.table, x.result, x.details])} /></More>}
+      {rec && <More title={`Source vs ${o.target_label || "Databricks"}`} open={differ > 0}><Table cols={["table", "result", "details"]} rows={rec.rows.map((x) => [x.table, x.result, x.details])} /></More>}
       {problems.length > 0 && aiPanel?.(problems, targets, "Data report")}
       {fullReport}
     </>

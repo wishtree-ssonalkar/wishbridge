@@ -1,0 +1,139 @@
+"""Copy the sample warehouse to a target other than Databricks and prove it matches - with no connection to any account.
+
+The local test database (SQLite) is the stand-in target; the Snowflake, Fabric, BigQuery and Redshift connections are
+checked up to the point where a driver and an account are needed.
+"""
+
+import importlib.util
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from wishbridge.warehouses.fabric import connectors, crosscopy
+from wishbridge.warehouses.fabric.config import load_config
+from wishbridge.warehouses.fabric.data import run_load
+from wishbridge.warehouses.fabric.reconcile import run_reconcile
+
+_spec = importlib.util.spec_from_file_location("make_fabric_sample", Path(__file__).resolve().parent.parent / "tools" / "make_fabric_sample.py")
+sample = importlib.util.module_from_spec(_spec)
+sys.modules["make_fabric_sample"] = sample
+_spec.loader.exec_module(sample)
+
+COUNTS = {"Customers": 300, "Products": 60, "Orders": 1200, "OrderItems": 3005, "Payments": 711}
+
+
+@pytest.fixture()
+def project(tmp_path):
+    folder = tmp_path / "fabric-sample"
+    sample.build(folder)
+    return folder
+
+
+def test_the_sample_copies_and_matches(project):
+    cfg = load_config(project / "project.yml")
+    assert cfg.source.key == "fabric" and cfg.target == "local"
+    result = run_load(cfg, execute=True)
+    assert result["summary"] == {"tables": 5, "loaded": 5, "failed": 0, "compare_only": 0}
+    assert {t["source"].split(".")[-1]: t["rows"] for t in result["tables"]} == COUNTS
+    db = sqlite3.connect(project / "target-test.db")
+    assert db.execute("SELECT COUNT(*) FROM Orders").fetchone()[0] == 1200
+    assert db.execute("SELECT COUNT(*) FROM Customers WHERE Email IS NULL").fetchone()[0] > 0  # missing values stay missing
+    assert db.execute("SELECT FullName FROM Customers WHERE FullName LIKE '%Müller%' LIMIT 1").fetchone()  # accents survive
+    assert db.execute("SELECT Name FROM Products WHERE Name LIKE '%\"limited\"%' LIMIT 1").fetchone()  # quotes and commas survive
+    rec = run_reconcile(cfg)
+    assert rec["summary"] == {"tables": 5, "matched": 5, "mismatched": 0, "errors": 0}
+    checks = next(t for t in rec["tables"] if t["source"].endswith("Orders"))["checks"]
+    assert [c["check"] for c in checks] == ["row_count", "sum(OrderId)", "sum(CustomerId)", "sum(Total)"]
+
+
+def test_a_changed_row_is_caught(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    db = sqlite3.connect(project / "target-test.db")
+    db.execute("UPDATE Payments SET Amount = Amount + 1 WHERE PaymentId = 5")
+    db.commit()
+    db.close()
+    rec = run_reconcile(cfg)
+    assert rec["summary"]["mismatched"] == 1
+    bad = next(t for t in rec["tables"] if t["status"] == "mismatch")
+    assert bad["source"].endswith("Payments") and any(not c["match"] and c["check"] == "sum(Amount)" for c in bad["checks"])
+
+
+def test_overwrite_does_not_double_the_rows_and_append_does(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    run_load(cfg, execute=True)
+    assert run_reconcile(cfg)["summary"]["matched"] == 5  # overwrite: still the same rows
+    cfg.load_mode = "append"
+    run_load(cfg, execute=True)
+    assert run_reconcile(cfg)["summary"]["mismatched"] == 5  # append: now twice as many
+
+
+def test_copy_again_only_the_chosen_table(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    again = run_load(cfg, execute=True, only=["main.wishbridge.Products"])
+    assert [t["status"] for t in again["tables"]].count("loaded") == 5  # the other four keep their last result
+
+
+def test_a_plan_is_written_without_any_connection(project):
+    cfg = load_config(project / "project.yml")
+    result = run_load(cfg, execute=False)
+    assert result["executed"] is False and not (project / "target-test.db").exists()
+    plan = Path(result["plan_file"]).read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS Orders" in plan and "OrderedAt TEXT" in plan
+
+
+def test_a_missing_file_is_one_failed_table_not_a_crash(project):
+    shutil.rmtree(project / "data" / "Payments")
+    cfg = load_config(project / "project.yml")
+    with pytest.raises(crosscopy.CopyError, match="No exported files for Payments"):
+        run_load(cfg, execute=True)
+
+
+def test_preflight_and_tables(project):
+    cfg = load_config(project / "project.yml")
+    assert crosscopy.source_tables(cfg) == sorted(COUNTS)
+    pf = crosscopy.preflight(cfg)
+    assert pf["ready"] and pf["total_rows"] == sum(COUNTS.values())
+
+
+@pytest.mark.parametrize("target, expected", [
+    ("snowflake", ["OrderId NUMBER(38,0)", "OrderedAt TIMESTAMP_NTZ", "Total FLOAT", "Status VARCHAR"]),
+    ("fabric", ["OrderId BIGINT", "OrderedAt DATETIME2(6)", "Status VARCHAR(8000)", "IF OBJECT_ID('dbo.Orders', 'U') IS NULL"]),
+    ("bigquery", ["OrderId INT64", "OrderedAt DATETIME", "Total FLOAT64", "Status STRING"]),
+    ("redshift", ["OrderId BIGINT", "OrderedAt TIMESTAMP", "Total DOUBLE PRECISION"]),
+])
+def test_create_table_in_each_platforms_types(project, target, expected):
+    text = (project / "project.yml").read_text(encoding="utf-8").replace("target: local", f"target: {target}")
+    text = text.replace("  path: target-test.db", "  schema: dbo\n  project: p\n  dataset: d\n  database: db\n  account: a\n  user: u\n  warehouse: w\n  server: s\n  host: h")
+    (project / "project.yml").write_text(text, encoding="utf-8")
+    cfg = load_config(project / "project.yml")
+    conn = connectors.CONNECTORS[target](connectors.settings_of(cfg), "", project)
+    sql = crosscopy.create_sql(cfg, conn, "Orders", crosscopy.columns_of(cfg, "dbo.Orders"))
+    for part in expected:
+        assert part in sql, sql
+
+
+def test_a_platform_without_settings_or_driver_says_so(project):
+    cfg = load_config(project / "project.yml")
+    cfg.target = "snowflake"
+    cfg.target_connection = {}
+    res = connectors.test_connection(cfg)
+    assert not res["ok"] and "Fill in the connection first" in res["message"] and "Account identifier" in res["message"]
+    cfg.target_connection = {"account": "x", "user": "u", "warehouse": "w", "database": "d", "schema": "s"}
+    if importlib.util.find_spec("snowflake") is None:
+        res = connectors.test_connection(cfg, secret="x")
+        assert not res["ok"] and "pip install snowflake-connector-python" in res["message"]
+    res = connectors.test_connection(cfg, secret="")  # no password: asked for, not tried
+    assert not res["ok"]
+
+
+def test_secrets_are_asked_for_only_where_needed():
+    assert connectors.needs_secret("snowflake") and connectors.needs_secret("redshift")
+    assert not connectors.needs_secret("bigquery") and not connectors.needs_secret("local")
+    assert not connectors.needs_secret("fabric", {"authentication": "interactive"})
+    assert connectors.needs_secret("fabric", {"authentication": "service-principal"})

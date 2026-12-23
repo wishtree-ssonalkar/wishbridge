@@ -1,0 +1,22 @@
+# Sample: Microsoft Fabric -> a local test database (change `target:` to snowflake / bigquery / redshift / fabric
+# and fill in target_connection to try the real platform). Paths are relative to this file.
+name: fabric-sample
+source: fabric
+target: local
+input: input
+output: output
+phase: data-migration
+
+target_connection:
+  path: target-test.db
+
+data:
+  method: files
+  files_root: data
+  mode: overwrite
+  tables:
+    - {source: dbo.Customers, target: main.wishbridge.Customers}
+    - {source: dbo.Products, target: main.wishbridge.Products}
+    - {source: dbo.Orders, target: main.wishbridge.Orders}
+    - {source: dbo.OrderItems, target: main.wishbridge.OrderItems}
+    - {source: dbo.Payments, target: main.wishbridge.Payments}

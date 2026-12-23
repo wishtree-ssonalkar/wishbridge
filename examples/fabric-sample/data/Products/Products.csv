@@ -1,0 +1,61 @@
+ProductId,Name,Category,UnitPrice
+1,"Deluxe item, size 1",Books,236.67
+2,"Basic item, size 2",Kitchen,30.80
+3,"Deluxe item, size 3",Sports,35.64
+4,"Basic item, size 4",Garden,168.28
+5,"Pro item, size 5",,236.60
+6,"Basic item, size 6",Sports,186.08
+7,"Deluxe item, size 7",Kitchen,164.42
+8,"Basic item, size 8",Sports,103.21
+9,"Basic item, size 9 ""limited""",Books,173.19
+10,"Deluxe item, size 10",Kitchen,112.28
+11,"Deluxe item, size 11",Garden,26.64
+12,"Pro item, size 12",Garden,137.03
+13,"Pro item, size 13",Garden,17.02
+14,"Basic item, size 14",Toys,242.12
+15,"Basic item, size 15",Books,166.37
+16,"Pro item, size 16",,150.09
+17,"Deluxe item, size 17",Books,197.13
+18,"Deluxe item, size 18 ""limited""",Toys,197.17
+19,"Deluxe item, size 19",Books,207.79
+20,"Pro item, size 20",Toys,147.42
+21,"Deluxe item, size 21",Garden,194.04
+22,"Pro item, size 22",Books,70.76
+23,"Deluxe item, size 23",Toys,135.97
+24,"Deluxe item, size 24",Books,165.94
+25,"Deluxe item, size 25",Toys,5.69
+26,"Deluxe item, size 26",Sports,82.30
+27,"Deluxe item, size 27 ""limited""",Garden,14.99
+28,"Pro item, size 28",Kitchen,132.47
+29,"Pro item, size 29",Books,120.11
+30,"Basic item, size 30",Sports,149.23
+31,"Basic item, size 31",Sports,56.94
+32,"Pro item, size 32",Books,182.36
+33,"Pro item, size 33",Sports,76.80
+34,"Pro item, size 34",Books,17.08
+35,"Basic item, size 35",Kitchen,107.72
+36,"Deluxe item, size 36 ""limited""",Kitchen,178.68
+37,"Basic item, size 37",Books,225.02
+38,"Basic item, size 38",Sports,38.79
+39,"Deluxe item, size 39",Garden,156.83
+40,"Pro item, size 40",Sports,178.61
+41,"Basic item, size 41",Sports,133.58
+42,"Basic item, size 42",Sports,152.15
+43,"Deluxe item, size 43",,30.37
+44,"Pro item, size 44",,219.67
+45,"Pro item, size 45 ""limited""",,216.64
+46,"Basic item, size 46",Kitchen,222.25
+47,"Basic item, size 47",Garden,207.20
+48,"Basic item, size 48",Kitchen,182.94
+49,"Basic item, size 49",Kitchen,79.51
+50,"Basic item, size 50",Garden,238.49
+51,"Pro item, size 51",Kitchen,18.65
+52,"Deluxe item, size 52",Books,109.11
+53,"Pro item, size 53",,94.42
+54,"Deluxe item, size 54 ""limited""",Sports,16.88
+55,"Pro item, size 55",Sports,83.75
+56,"Deluxe item, size 56",Kitchen,89.69
+57,"Pro item, size 57",Kitchen,217.29
+58,"Pro item, size 58",Books,242.16
+59,"Pro item, size 59",Garden,89.21
+60,"Pro item, size 60",Sports,54.76

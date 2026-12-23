@@ -170,6 +170,7 @@ export const suite = {
 
 export type Overview = {
   name: string;
+  target_label?: string;
   source: string;
   phase: "assessment" | "code-migration" | "data-migration" | string;
   converted: boolean;
@@ -210,7 +211,7 @@ export type MigSettings = {
 };
 export type MapRow = { copy: boolean; source: string; target: string; filter: string; exists?: boolean };
 export type ColumnCheck = { source: string; target: string; status: string; detail?: string; pairs?: Record<string, string>; target_columns?: string[]; source_columns?: string[]; target_without_source?: string[]; source_not_copied?: string[] };
-export type MapInfo = { data_method: string; source_catalog: string; target_schema: string; catalog: string; load_mode: string; rows_per_minute: number; needs_password: boolean; local_user: string; local_server: string; filters: boolean };
+export type MapInfo = { password_label?: string; target?: string; target_label?: string; data_method: string; source_catalog: string; target_schema: string; catalog: string; load_mode: string; rows_per_minute: number; needs_password: boolean; local_user: string; local_server: string; filters: boolean };
 export type Preflight = {
   source_ok: boolean;
   source_message: string;
@@ -235,6 +236,9 @@ export type FullSettings = {
   source_label: string;
   target: string;
   targets: { key: string; label: string; status: string; note: string }[];
+  connection: Record<string, string>;
+  connection_fields: Record<string, { key: string; label: string; required: boolean; hint?: string; choices?: string[][] }[]>;
+  connection_secret: Record<string, string>;
   sources: { key: string; label: string; dialect: string }[];
   converters: Record<string, string[]>;
   converter_summary: string;
@@ -356,6 +360,7 @@ export const migration = {
   dbUseTables: (name: string) => request<{ message: string }>(`${mig(name)}/database/use-tables`, { method: "POST" }),
   overviewFileUrl: (name: string) => `${BASE}${mig(name)}/code-overview-file`,
   fullSettings: (name: string) => request<FullSettings>(`${mig(name)}/settings/full`),
+  testConnection: (name: string, password = "") => request<{ ok: boolean; message: string }>(`${mig(name)}/test-connection`, json({ password })),
   saveFull: (name: string, values: Record<string, unknown>, check_target = false, create_catalog = false) => request<FullSettings>(`${mig(name)}/settings/full`, put({ values, check_target, create_catalog })),
   workspace: (name: string, profile: string) => request<Workspace>(`${mig(name)}/workspace/${encodeURIComponent(profile)}`),
   signIn: (name: string, host: string, profile: string) => request<{ message: string; profiles: Profile[] }>(`${mig(name)}/sign-in`, json({ host, profile })),

@@ -1,0 +1,413 @@
+"""Connections to the platforms a warehouse can be moved to (other than Databricks).
+
+One small class per platform with the same few methods, so the copy and the comparison (crosscopy.py) are the same
+for all of them. The drivers are imported only when a connection is opened, so nothing here needs them installed
+until someone picks that platform:
+
+  snowflake  -> pip install snowflake-connector-python
+  fabric     -> pip install pyodbc  (+ "ODBC Driver 18 for SQL Server")
+  bigquery   -> pip install google-cloud-bigquery
+  redshift   -> pip install redshift_connector
+  local      -> SQLite, built into Python: a test database in a file, no account needed
+
+The password (or client secret) is never written to the project: it is passed to the run in an environment variable.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .config import ProjectConfig
+
+SECRET_ENV = "WISHBRIDGE_TARGET_SECRET"
+BATCH = 5000
+
+_SAFE = re.compile(r"[^A-Za-z0-9_]")
+
+
+class ConnectionProblem(Exception):
+    """The connection could not be opened or a statement failed: the message is shown as it is."""
+
+
+def safe_name(name: str) -> str:
+    """A table or column name as every platform accepts it unquoted."""
+    out = _SAFE.sub("_", str(name).strip())
+    return out if out and not out[0].isdigit() else f"_{out}"
+
+
+# What each platform's settings screen asks for: key, label, required, optional choices and a hint.
+FIELDS: dict[str, list[dict[str, Any]]] = {
+    "snowflake": [
+        {"key": "account", "label": "Account identifier", "required": True, "hint": "e.g. myorg-myaccount (Snowflake: profile menu, Account, Copy account identifier)"},
+        {"key": "user", "label": "User", "required": True},
+        {"key": "warehouse", "label": "Warehouse", "required": True, "hint": "the compute that runs the copy"},
+        {"key": "database", "label": "Database", "required": True},
+        {"key": "schema", "label": "Schema", "required": True, "hint": "the tables are created here"},
+        {"key": "role", "label": "Role", "required": False, "hint": "optional"},
+    ],
+    "fabric": [
+        {"key": "server", "label": "SQL connection string", "required": True, "hint": "Fabric: warehouse settings, SQL connection string (xxx.datawarehouse.fabric.microsoft.com)"},
+        {"key": "database", "label": "Warehouse", "required": True},
+        {"key": "schema", "label": "Schema", "required": True, "hint": "e.g. dbo"},
+        {"key": "authentication", "label": "Sign-in", "required": True,
+         "choices": [["interactive", "Microsoft sign-in (a window opens)"], ["service-principal", "Service principal (client id and secret)"]]},
+        {"key": "user", "label": "Client id (service principal) or email", "required": False},
+    ],
+    "bigquery": [
+        {"key": "project", "label": "Project id", "required": True},
+        {"key": "dataset", "label": "Dataset", "required": True, "hint": "the tables are created here; created if missing"},
+        {"key": "location", "label": "Location", "required": False, "hint": "e.g. US or asia-south1 (optional)"},
+        {"key": "credentials_file", "label": "Service account key file", "required": False,
+         "hint": "path to the .json key; leave empty to use the sign-in of gcloud"},
+    ],
+    "redshift": [
+        {"key": "host", "label": "Host", "required": True},
+        {"key": "port", "label": "Port", "required": False, "hint": "5439"},
+        {"key": "database", "label": "Database", "required": True},
+        {"key": "user", "label": "User", "required": True},
+        {"key": "schema", "label": "Schema", "required": True},
+    ],
+    "local": [
+        {"key": "path", "label": "Test database file", "required": False, "hint": "a SQLite file; empty: target-test.db in the project folder"},
+    ],
+}
+# Which platforms ask for a password or secret when connecting
+NEEDS_SECRET = {"snowflake": "Password", "redshift": "Password", "fabric": "Client secret (service principal only)"}
+
+
+def needs_secret(target: str, settings: dict[str, Any] | None = None) -> str:
+    """The label of the secret to ask for, or '' when none is needed."""
+    if target == "fabric" and (settings or {}).get("authentication", "interactive") != "service-principal":
+        return ""
+    return NEEDS_SECRET.get(target, "")
+
+
+def missing_fields(target: str, settings: dict[str, Any]) -> list[str]:
+    return [f["label"] for f in FIELDS.get(target, []) if f["required"] and not str(settings.get(f["key"]) or "").strip()]
+
+
+class Connector:
+    """The few things the copy needs from a platform."""
+
+    key = ""
+    label = ""
+    placeholder = "?"  # the parameter marker of the driver's insert statement
+
+    def __init__(self, settings: dict[str, Any], secret: str = "", project_dir: Path | None = None):
+        self.s = {k: ("" if v is None else str(v).strip()) for k, v in (settings or {}).items()}
+        self.secret = secret
+        self.project_dir = project_dir
+        self.conn: Any = None
+
+    # -- to be filled in by each platform
+    def _open(self) -> Any:
+        raise NotImplementedError
+
+    def qualified(self, table: str) -> str:
+        schema = self.s.get("schema", "")
+        return f"{schema}.{safe_name(table)}" if schema else safe_name(table)
+
+    def list_tables(self) -> list[str]:
+        return []
+
+    def ensure_schema(self) -> None:
+        schema = self.s.get("schema", "")
+        if schema:
+            self.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+
+    # -- the same for the platforms that speak DB-API
+    def connect(self) -> "Connector":
+        if self.conn is None:
+            try:
+                self.conn = self._open()
+            except ImportError as e:
+                raise ConnectionProblem(f"The {self.label} driver is not installed on this computer ({e.name or e}). "
+                                        f"Install it with: pip install {self.pip}") from None
+            except ConnectionProblem:
+                raise
+            except Exception as e:  # noqa: BLE001 - every driver has its own error types
+                raise ConnectionProblem(f"Could not connect to {self.label}: {str(e).splitlines()[0][:300]}") from None
+        return self
+
+    pip = ""
+
+    def close(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.conn = None
+
+    def __enter__(self) -> "Connector":
+        return self.connect()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def execute(self, sql: str) -> None:
+        self.connect()
+        try:
+            cur = self.conn.cursor()
+            cur.execute(sql)
+            try:
+                self.conn.commit()
+            except Exception:  # noqa: BLE001 - autocommit drivers
+                pass
+        except ConnectionProblem:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"{self.label}: {str(e).splitlines()[0][:300]}") from None
+
+    def fetch(self, sql: str) -> list[tuple]:
+        self.connect()
+        try:
+            cur = self.conn.cursor()
+            cur.execute(sql)
+            return [tuple(r) for r in cur.fetchall()]
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"{self.label}: {str(e).splitlines()[0][:300]}") from None
+
+    def insert(self, table: str, columns: list[str], rows: list[tuple]) -> int:
+        """Add the rows (already Python values) to the table; returns how many."""
+        if not rows:
+            return 0
+        self.connect()
+        marks = ", ".join([self.placeholder] * len(columns))
+        sql = f"INSERT INTO {self.qualified(table)} ({', '.join(safe_name(c) for c in columns)}) VALUES ({marks})"
+        try:
+            cur = self._cursor()
+            for i in range(0, len(rows), BATCH):
+                cur.executemany(sql, rows[i:i + BATCH])
+            self.conn.commit()
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"{self.label}: {str(e).splitlines()[0][:300]}") from None
+        return len(rows)
+
+    def _cursor(self) -> Any:
+        return self.conn.cursor()
+
+    def count(self, table: str) -> int:
+        return int(self.fetch(f"SELECT COUNT(*) FROM {self.qualified(table)}")[0][0])
+
+    def profile(self, table: str, numeric: list[str]) -> tuple[int, list[Any]]:
+        """Row count and the sum of each numeric column, in one query."""
+        sums = "".join(f", SUM({safe_name(c)})" for c in numeric)
+        row = self.fetch(f"SELECT COUNT(*){sums} FROM {self.qualified(table)}")[0]
+        return int(row[0]), list(row[1:])
+
+    def test(self) -> str:
+        """Open the connection and run one statement; the message tells what was reached."""
+        self.connect()
+        self.fetch("SELECT 1")
+        return f"Connected to {self.label}."
+
+    def drop(self, table: str) -> None:
+        self.execute(f"DROP TABLE IF EXISTS {self.qualified(table)}")
+
+
+class LocalConnector(Connector):
+    """SQLite: a test target in a file on this computer - the whole copy and comparison can be tried without an account."""
+
+    key, label, placeholder = "local", "the local test database", "?"
+
+    def _file(self) -> Path:
+        p = self.s.get("path")
+        if p:
+            q = Path(p)
+            return q if q.is_absolute() or not self.project_dir else self.project_dir / q
+        return (self.project_dir or Path.cwd()) / "target-test.db"
+
+    def _open(self) -> Any:
+        f = self._file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        return sqlite3.connect(str(f))
+
+    def qualified(self, table: str) -> str:
+        return safe_name(table)
+
+    def ensure_schema(self) -> None:
+        pass
+
+    def list_tables(self) -> list[str]:
+        return [r[0] for r in self.fetch("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+
+    def test(self) -> str:
+        self.connect()
+        self.fetch("SELECT 1")
+        return f"Opened the test database {self._file()}."
+
+
+class SnowflakeConnector(Connector):
+    key, label, placeholder, pip = "snowflake", "Snowflake", "%s", "snowflake-connector-python"
+
+    def _open(self) -> Any:
+        import snowflake.connector as sf
+
+        args = {k: self.s[k] for k in ("account", "user", "warehouse", "database", "schema", "role") if self.s.get(k)}
+        if not self.secret:
+            raise ConnectionProblem("Enter the Snowflake password for this run (it is not saved).")
+        return sf.connect(password=self.secret, **args)
+
+    def list_tables(self) -> list[str]:
+        rows = self.fetch(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{self.s.get('schema', '').upper()}' ORDER BY 1")
+        return [r[0] for r in rows]
+
+    def execute(self, sql: str) -> None:  # the driver commits every statement itself
+        super().execute(sql)
+
+
+class FabricConnector(Connector):
+    key, label, placeholder, pip = "fabric", "Microsoft Fabric", "?", "pyodbc (and the 'ODBC Driver 18 for SQL Server')"
+
+    def _open(self) -> Any:
+        import pyodbc
+
+        server = self.s["server"]
+        auth = self.s.get("authentication", "interactive")
+        parts = [f"Driver={{ODBC Driver 18 for SQL Server}}", f"Server={server},1433", f"Database={self.s['database']}", "Encrypt=yes"]
+        if auth == "service-principal":
+            if not self.s.get("user") or not self.secret:
+                raise ConnectionProblem("A service principal needs the client id (Settings) and the client secret (asked for each run).")
+            parts += ["Authentication=ActiveDirectoryServicePrincipal", f"UID={self.s['user']}", f"PWD={self.secret}"]
+        else:
+            parts += ["Authentication=ActiveDirectoryInteractive"] + ([f"UID={self.s['user']}"] if self.s.get("user") else [])
+        conn = pyodbc.connect(";".join(parts), autocommit=False)
+        return conn
+
+    def _cursor(self) -> Any:
+        cur = self.conn.cursor()
+        cur.fast_executemany = True  # one round trip per batch instead of one per row
+        return cur
+
+    def ensure_schema(self) -> None:
+        schema = self.s.get("schema", "")
+        if schema and schema.lower() != "dbo":
+            self.execute(f"IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{schema}') EXEC('CREATE SCHEMA {schema}')")
+
+    def list_tables(self) -> list[str]:
+        rows = self.fetch(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{self.s.get('schema', 'dbo')}' ORDER BY 1")
+        return [r[0] for r in rows]
+
+    def drop(self, table: str) -> None:
+        self.execute(f"DROP TABLE IF EXISTS {self.qualified(table)}")
+
+
+class RedshiftConnector(Connector):
+    key, label, placeholder, pip = "redshift", "Amazon Redshift", "%s", "redshift_connector"
+
+    def _open(self) -> Any:
+        import redshift_connector
+
+        if not self.secret:
+            raise ConnectionProblem("Enter the Redshift password for this run (it is not saved).")
+        return redshift_connector.connect(host=self.s["host"], port=int(self.s.get("port") or 5439), database=self.s["database"],
+                                          user=self.s["user"], password=self.secret)
+
+    def list_tables(self) -> list[str]:
+        rows = self.fetch(f"SELECT tablename FROM pg_tables WHERE schemaname = '{self.s.get('schema', 'public')}' ORDER BY 1")
+        return [r[0] for r in rows]
+
+
+class BigQueryConnector(Connector):
+    """BigQuery has no cursor: statements run as query jobs, rows are loaded with a load job."""
+
+    key, label, pip = "bigquery", "Google BigQuery", "google-cloud-bigquery"
+
+    def _open(self) -> Any:
+        from google.cloud import bigquery
+
+        kw: dict[str, Any] = {"project": self.s["project"]}
+        if self.s.get("location"):
+            kw["location"] = self.s["location"]
+        key = self.s.get("credentials_file")
+        if key:
+            return bigquery.Client.from_service_account_json(key, **kw)
+        return bigquery.Client(**kw)
+
+    def qualified(self, table: str) -> str:
+        return f"`{self.s['project']}.{self.s['dataset']}.{safe_name(table)}`"
+
+    def ensure_schema(self) -> None:
+        from google.cloud import bigquery
+
+        self.connect()
+        ds = bigquery.Dataset(f"{self.s['project']}.{self.s['dataset']}")
+        if self.s.get("location"):
+            ds.location = self.s["location"]
+        self.conn.create_dataset(ds, exists_ok=True)
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def execute(self, sql: str) -> None:
+        self.connect()
+        try:
+            self.conn.query(sql).result()
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"BigQuery: {str(e).splitlines()[0][:300]}") from None
+
+    def fetch(self, sql: str) -> list[tuple]:
+        self.connect()
+        try:
+            return [tuple(r.values()) for r in self.conn.query(sql).result()]
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"BigQuery: {str(e).splitlines()[0][:300]}") from None
+
+    def insert(self, table: str, columns: list[str], rows: list[tuple]) -> int:
+        if not rows:
+            return 0
+        from google.cloud import bigquery
+
+        self.connect()
+        cfg = bigquery.LoadJobConfig(write_disposition=bigquery.WriteDisposition.WRITE_APPEND)
+        names = [safe_name(c) for c in columns]
+        try:
+            for i in range(0, len(rows), BATCH * 10):
+                payload = [dict(zip(names, r)) for r in rows[i:i + BATCH * 10]]
+                self.conn.load_table_from_json(payload, f"{self.s['project']}.{self.s['dataset']}.{safe_name(table)}", job_config=cfg).result()
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"BigQuery: {str(e).splitlines()[0][:300]}") from None
+        return len(rows)
+
+    def list_tables(self) -> list[str]:
+        self.connect()
+        return sorted(t.table_id for t in self.conn.list_tables(f"{self.s['project']}.{self.s['dataset']}"))
+
+
+CONNECTORS: dict[str, type[Connector]] = {
+    "local": LocalConnector, "snowflake": SnowflakeConnector, "fabric": FabricConnector,
+    "bigquery": BigQueryConnector, "redshift": RedshiftConnector,
+}
+
+
+def settings_of(cfg: ProjectConfig) -> dict[str, Any]:
+    return dict(getattr(cfg, "target_connection", None) or {})
+
+
+def connector_for(cfg: ProjectConfig, secret: str | None = None) -> Connector:
+    """The connection of the project's target (no secret saved anywhere: it comes from this run's environment)."""
+    cls = CONNECTORS.get(cfg.target)
+    if cls is None:
+        raise ConnectionProblem(f"There is no connection for {cfg.target}: choose another target.")
+    s = settings_of(cfg)
+    missing = missing_fields(cfg.target, s)
+    if missing:
+        raise ConnectionProblem("Fill in the connection first (Settings): " + ", ".join(missing) + ".")
+    return cls(s, os.environ.get(SECRET_ENV, "") if secret is None else secret, cfg.path.parent)
+
+
+def test_connection(cfg: ProjectConfig, secret: str | None = None) -> dict[str, Any]:
+    """What the Settings 'Test connection' button shows: ok and one sentence."""
+    try:
+        with connector_for(cfg, secret) as c:
+            msg = c.test()
+        return {"ok": True, "message": msg}
+    except ConnectionProblem as e:
+        return {"ok": False, "message": str(e)}

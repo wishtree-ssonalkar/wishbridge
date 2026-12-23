@@ -30,8 +30,10 @@ class Target:
 
 TARGETS: dict[str, Target] = {t.key: t for t in (
     Target("databricks", "Databricks", "databricks", "supported", "Convert, deploy, run, copy the data and compare: all steps."),
+    Target("local", "Local test database (SQLite)", "sqlite", "test",
+           "Try the copy and the comparison on this computer with the sample data: no account, nothing leaves the computer."),
     Target("snowflake", "Snowflake", "snowflake", "preview",
-           "Preview: Convert translates the SQL code to Snowflake SQL. Creating tables, copying data and scheduling come next."),
+           "Preview: Convert translates the SQL code to Snowflake SQL. Creating tables, copying data and comparing need the connection (Settings, Connection)."),
     Target("bigquery", "Google BigQuery", "bigquery", "preview",
            "Preview: Convert translates the SQL code to BigQuery SQL. Creating tables, copying data and scheduling come next."),
     Target("fabric", "Microsoft Fabric", "fabric", "preview",
