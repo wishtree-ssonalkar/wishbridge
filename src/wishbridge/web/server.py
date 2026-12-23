@@ -51,7 +51,8 @@ async def sign_in_and_modules(request, call_next):
     else:
         email = modules.person_email(request.headers)
     hosting.set_viewer(email)
-    if (path == "/app" or path.startswith("/app/")) and not modules.for_person(email):
+    # (the built files of the sign-in page are public: without them /login is a blank page)
+    if (path == "/app" or path.startswith("/app/")) and not auth.is_public(path) and not modules.for_person(email):
         return JSONResponse({"detail": "WishBridge is not available to you. Ask the administrator."}, status_code=404)
     return await call_next(request)
 

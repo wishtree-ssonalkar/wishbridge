@@ -85,3 +85,20 @@ def test_load_behavior_routes_pass_the_values_on(monkeypatch):
     assert client.get(base + "?refresh=true").status_code == 200 and seen["get"] == ("demo", True)
     assert client.put(base, json={"changes": {"a.dtsx": {"pattern": "full", "key": ""}}}).status_code == 200
     assert seen["save"] == ("demo", {"a.dtsx": {"pattern": "full", "key": ""}})
+
+
+def test_the_sign_in_page_gets_its_files_before_anyone_has_signed_in(monkeypatch):
+    """Once the app has people, someone not signed in has no modules: /login must still get its built files, or it is blank."""
+    import re
+
+    from wishbridge import modules
+
+    dist = server.DIST / "index.html"
+    if not dist.is_file():
+        pytest.skip("the screens are not built")
+    asset = re.search(r'/app/assets/[^"]+\.css', dist.read_text(encoding="utf-8")).group(0)
+    monkeypatch.setenv("WISHBRIDGE_LOGIN", "password")
+    monkeypatch.setattr(modules, "for_person", lambda email: [])
+    assert client.get("/login").status_code == 200
+    assert client.get(asset).status_code == 200
+    assert client.get("/app/", follow_redirects=False).status_code in (302, 307, 404)  # the app itself still needs a person
