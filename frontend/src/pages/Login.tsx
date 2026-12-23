@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { AuthState, suite } from "../api/client";
 import { PRODUCT } from "../components/Layout";
 import { Alert } from "../components/ui";
@@ -46,6 +46,10 @@ export function LoginPage({ setupPage }: { setupPage: boolean }) {
   const [caps, setCaps] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  useLayoutEffect(() => {
+    document.documentElement.classList.add("sc360");
+    return () => document.documentElement.classList.remove("sc360");
+  }, []);
   const next = SAFE(new URLSearchParams(window.location.search).get("next"));
 
   useEffect(() => {
