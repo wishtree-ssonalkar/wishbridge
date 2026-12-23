@@ -10,7 +10,7 @@ import importlib
 from types import ModuleType
 
 # project.yml `source:` -> the warehouse folder that handles it
-WAREHOUSE_OF = {'mssql': 'sqlserver', 'synapse': 'synapse', 'snowflake': 'snowflake', 'oracle': 'oracle', 'teradata': 'teradata', 'redshift': 'redshift', 'bigquery': 'bigquery', 'netezza': 'netezza', 'datastage': 'datastage', 'informatica': 'informatica', 'informatica-cloud': 'informatica', 'ssis': 'ssis'}
+WAREHOUSE_OF = {'mssql': 'sqlserver', 'synapse': 'synapse', 'fabric': 'fabric', 'snowflake': 'snowflake', 'oracle': 'oracle', 'teradata': 'teradata', 'redshift': 'redshift', 'bigquery': 'bigquery', 'netezza': 'netezza', 'datastage': 'datastage', 'informatica': 'informatica', 'informatica-cloud': 'informatica', 'ssis': 'ssis'}
 
 
 def package_for(source_key: str) -> str:

@@ -18,7 +18,7 @@ from pathlib import Path
 from . import sources as _sources
 from .config import ETL_SOURCES, ConfigError, ProjectConfig
 
-TSQL_SOURCES = frozenset({"mssql", "synapse"})
+TSQL_SOURCES = frozenset({"mssql", "synapse", "fabric"})
 
 SQL_SUFFIXES = {".sql", ".ddl", ".prc", ".pls", ".pks", ".pkb", ".bteq", ".btq"}
 ETL_SUFFIXES = SQL_SUFFIXES | {".xml", ".dsx", ".isx", ".dtsx"}

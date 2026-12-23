@@ -233,6 +233,8 @@ export type FullSettings = {
   app_profile: string;
   source: string;
   source_label: string;
+  target: string;
+  targets: { key: string; label: string; status: string; note: string }[];
   sources: { key: string; label: string; dialect: string }[];
   converters: Record<string, string[]>;
   converter_summary: string;

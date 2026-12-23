@@ -196,7 +196,7 @@ def classify(cfg: ProjectConfig) -> dict[str, Any]:
                     wh_ev.append(f"warehouse-style table {short}")
             if _AUDIT_COLS.search(code):
                 audited += 1
-            if cfg.source.key in ("mssql", "synapse") and _ROWVERSION.search(code):
+            if cfg.source.key in ("mssql", "synapse", "fabric") and _ROWVERSION.search(code):
                 app_ev.append(f"{short} has a rowversion column (optimistic locking by an application)")
             if _TEMPORAL.search(code):
                 app_ev.append(f"{short} is a system-versioned (temporal) table")

@@ -61,7 +61,7 @@ def test_the_wishbridge_command_hands_project_commands_to_the_warehouse(tmp_path
 
 def test_unknown_source_is_refused():
     with pytest.raises(ValueError, match="No WishBridge for source"):
-        warehouses.package_for("fabric")
+        warehouses.package_for("sap-hana")
 
 
 def _app_with(project):

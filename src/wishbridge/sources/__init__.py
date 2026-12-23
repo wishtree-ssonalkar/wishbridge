@@ -27,10 +27,10 @@ What a warehouse file can define (all optional):
 from __future__ import annotations
 
 from . import (bigquery, datastage, informatica, mysql, netezza, oracle, postgresql, redshift, snowflake, sqlserver,
-               ssis, synapse, teradata)
+               ssis, synapse, teradata, fabric)
 
 # In the order they are offered in the app
-WAREHOUSES = [sqlserver, synapse, snowflake, oracle, teradata, redshift, bigquery, netezza, datastage, informatica,
+WAREHOUSES = [sqlserver, synapse, fabric, snowflake, oracle, teradata, redshift, bigquery, netezza, datastage, informatica,
               ssis, postgresql, mysql]
 
 
@@ -49,7 +49,7 @@ DEFAULT_DB = _merge("DEFAULT_DB")
 FEDERATION_FOR = _merge("FEDERATION_FOR")
 
 # Database types (the table-list query, its type map) in the order the app lists them
-_DATABASES = [sqlserver, synapse, oracle, snowflake, teradata, redshift, bigquery, netezza]
+_DATABASES = [sqlserver, synapse, fabric, oracle, snowflake, teradata, redshift, bigquery, netezza]
 INVENTORY_QUERIES = {w.DATABASE: w.INVENTORY_QUERY for w in _DATABASES}
 HOW_TO_SAVE = {w.DATABASE: w.HOW_TO_SAVE for w in _DATABASES}
 TYPES = {w.DATABASE: w.TYPES for w in _DATABASES if getattr(w, "TYPES", None)}

@@ -49,6 +49,8 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
   const setData = (p: Partial<FullSettings["data"]>) => patch({ data: { ...s.data, ...p } });
   const phase = s.phase;
   const offline = phase === "assessment";
+  const otherTarget = s.target !== "databricks";
+  const targetInfo = s.targets.find((t) => t.key === s.target);
   const profile = s.profiles.find((p) => p.name === db.profile);
   const names = s.profiles.some((p) => p.name === db.profile) ? s.profiles.map((p) => p.name) : [db.profile, ...s.profiles.map((p) => p.name)];
   const sameHost = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
@@ -76,7 +78,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
 
   const problems: string[] = [];
   if (!s.source) problems.push("Source system");
-  if (!offline) {
+  if (!offline && !otherTarget) {
     if (!profile) problems.push("Workspace login");
     else if (profile.valid === false) problems.push("Workspace login has expired");
     if (!db.catalog.trim()) problems.push("Catalog");
@@ -85,7 +87,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     else if (prod) problems.push("Test schema: looks like production");
     if (phase === "data-migration" && !srcDone) problems.push("Source data");
   }
-  const ready = offline || (phase === "code-migration" ? wsOk && targetOk : phase === "data-migration" ? srcDone : false);
+  const ready = offline || (otherTarget ? phase === "code-migration" : phase === "code-migration" ? wsOk && targetOk : phase === "data-migration" ? srcDone : false);
 
   async function run<T>(key: string, job: () => Promise<T>, done?: (r: T) => void, fail?: (m: string) => void) {
     setBusy(key);
@@ -104,9 +106,9 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     setErrors([]);
     setBusy("next");
     try {
-      const values: Record<string, unknown> = { phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
-      if (!offline) values.databricks = { profile: db.profile, host: ws?.host || profile?.host || db.host, warehouse_id: db.warehouse_id, catalog: db.catalog.trim(), schema: db.schema.trim() };
-      const r = await migration.saveFull(name, values, !offline, newCat || cats.length === 0);
+      const values: Record<string, unknown> = { target: s!.target, phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
+      if (!offline && !otherTarget) values.databricks = { profile: db.profile, host: ws?.host || profile?.host || db.host, warehouse_id: db.warehouse_id, catalog: db.catalog.trim(), schema: db.schema.trim() };
+      const r = await migration.saveFull(name, values, !offline && !otherTarget, newCat || cats.length === 0);
       setS(r);
       onChanged();
       onNext();
@@ -306,7 +308,26 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
 
       {offline && <Alert>Databricks, source database and data-copy settings are not needed for the assessment. They appear here in the <b>Code migration</b> and <b>Data migration</b> phases.</Alert>}
 
-      {!offline && (
+      {(
+        <Card>
+          <h3 style={{ marginTop: 0 }}>Where is the warehouse going? <Help>Databricks is the tested target. The others are a preview: Convert translates the SQL; creating tables, copying the data and scheduling come with each platform's connection.</Help></h3>
+          <div className="row" style={{ alignItems: "center" }}>
+            <select value={s.target} style={{ maxWidth: 280 }} onChange={(e) => saveNow({ target: e.target.value })} disabled={busy === "save"} aria-label="Target platform">
+              {s.targets.map((t) => <option key={t.key} value={t.key}>{t.label}{t.status !== "supported" ? " (preview)" : ""}</option>)}
+            </select>
+            {targetInfo && <span className="muted">{targetInfo.note}</span>}
+          </div>
+        </Card>
+      )}
+
+      {otherTarget && (
+        <Alert>
+          <b>{targetInfo?.label} is a preview target.</b> Go on to <b>Convert</b> to translate the SQL code. ETL jobs and packages, stored procedures and functions are listed for manual work.
+          Creating the tables, running the code and copying the data need the {targetInfo?.label} connection, which is added next; the Databricks workspace settings are not used.
+        </Alert>
+      )}
+
+      {!offline && !otherTarget && (
         <>
           <Help>Fill in each part; the next one appears when it is complete. Finished parts are saved when you press Next.</Help>
           {settled && (

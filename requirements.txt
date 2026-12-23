@@ -9,3 +9,4 @@ anthropic>=0.40
 fastapi>=0.110
 uvicorn>=0.29
 python-multipart>=0.0.9
+sqlglot>=25  # translates the SQL for the other target platforms (Snowflake, Fabric, BigQuery, Redshift)

@@ -108,6 +108,7 @@ class ProjectConfig:
     hours_per_file: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_HOURS_PER_FILE))
     hours_per_issue: float = 0.5
     scope: str = "all"  # all | recommended: deploy leaves out objects the fit check says stay on the source
+    target: str = "databricks"  # where the warehouse goes: databricks | snowflake | bigquery | redshift (targets.py)
     phase: str = "code-migration"  # assessment (offline) | code-migration (deploy the code) | data-migration (copy data)
     exclude: list[str] = field(default_factory=list)  # files under input/ the person left out (posix paths): not analysed or converted
 
@@ -151,6 +152,8 @@ def converter_summary(source_key: str) -> str:
 
 
 def load_config(path: str | Path) -> ProjectConfig:
+    from . import targets as _targets_mod  # it imports this module, so only here
+
     path = Path(path).resolve()
     if not path.exists():
         raise ConfigError(f"Project file not found: {path}. Create one with `wishbridge init`.")
@@ -193,6 +196,7 @@ def load_config(path: str | Path) -> ProjectConfig:
         profile=dbx.get("profile", "DEFAULT"),
         host=str(dbx.get("host") or ""),
         warehouse_id=str(dbx.get("warehouse_id") or ""),
+        target=_targets_mod.normalise(raw.get("target")),
         catalog=dbx.get("catalog", "main"),
         schema=dbx.get("schema", "wishbridge"),
         schema_map={str(k): str(v) for k, v in (raw.get("schema_map") or {}).items()},
@@ -276,5 +280,5 @@ estimate:
 
 def render_template(name: str, source: str) -> str:
     name_id = re.sub(r"[^a-z0-9_]", "_", name.lower())
-    schema_map = f"\n  dbo: main.wishbridge_{name_id}" if source in ("mssql", "synapse") else "         # e.g. {SALES: main.sales}"
+    schema_map = f"\n  dbo: main.wishbridge_{name_id}" if source in ("mssql", "synapse", "fabric") else "         # e.g. {SALES: main.sales}"
     return PROJECT_TEMPLATE.format(name=name, name_id=name_id, source=source, sources=", ".join(SOURCES), schema_map=schema_map)

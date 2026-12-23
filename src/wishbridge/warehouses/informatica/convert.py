@@ -254,6 +254,10 @@ def schema_entries(cfg: ProjectConfig, final_dir: Path) -> list[dict[str, Any]]:
 
 
 def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any]:
+    from . import targets
+
+    if not targets.is_databricks(cfg):
+        return targets.run_convert(cfg, use_ai)
     use_ai = cfg.ai_enabled if use_ai is None else use_ai
     if use_ai:
         from .ai import preflight

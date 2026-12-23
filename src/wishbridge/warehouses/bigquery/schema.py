@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import sources as _sources
+from . import targets as _targets
 from .config import ProjectConfig
 from .state import load_state, save_step
 
@@ -99,7 +100,7 @@ def databricks_type(db: str, data_type: str, precision: Any = None, scale: Any =
     if name in _DECIMAL:
         return _decimal(precision, scale), True
     if name in _COMMON:
-        if name == "float" and db in ("sqlserver", "synapse") and _int(precision) and _int(precision) <= 24:
+        if name == "float" and db in ("sqlserver", "synapse", "fabric") and _int(precision) and _int(precision) <= 24:
             return "FLOAT", True
         return _COMMON[name], True
     if name.startswith("interval"):
@@ -141,6 +142,8 @@ def _already_defined(schema: str, table: str, code: tuple[set[str], set[str]]) -
 
 def create_table_sql(cfg: ProjectConfig, db: str, t: dict[str, Any]) -> tuple[str, list[str]]:
     """CREATE TABLE IF NOT EXISTS for one inventory table; also returns the columns whose type was unknown."""
+    if not _targets.is_databricks(cfg):
+        return _targets.create_table_sql(cfg, db, t)
     source = f"{t['schema']}.{t['table']}" if t["schema"] else t["table"]
     cols = list(t["columns"])
     width = max((len(c["name"]) for c in cols), default=0) + 2
@@ -195,7 +198,7 @@ def build_scripts(cfg: ProjectConfig, inv: dict[str, Any] | None = None) -> dict
     for schema, stmts in sorted(per_schema.items()):
         path = folder / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', schema)}.sql"
         path.write_text(
-            f"-- Databricks tables for source schema '{schema}', made by WishBridge from the database catalog ({stamp}).\n"
+            f"-- {_targets.TARGETS[cfg.target].label} tables for source schema '{schema}', made by WishBridge from the database catalog ({stamp}).\n"
             "-- Target names follow the schema mapping in Settings. Tables the client's scripts already create are\n"
             "-- not repeated here. Lines marked 'review' had a source type WishBridge does not know (STRING used).\n\n"
             + "\n\n".join(stmts) + "\n", encoding="utf-8")

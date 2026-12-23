@@ -62,6 +62,8 @@ def get(name: str) -> dict[str, Any]:
         "in_app": hosting.is_app(), "laptop_only": hosting.LAPTOP_ONLY,
         "app_profile": hosting.APP_PROFILE if hosting.is_app() else "",
         "source": source, "source_label": cfg.source.label,
+        "target": cfg.target,
+        "targets": [{"key": k, "label": x.label, "status": x.status, "note": x.note} for k, x in _mod(raw, "targets").TARGETS.items()],
         "sources": [{"key": k, "label": s.label, "dialect": s.dialect} for k, s in config.SOURCES.items()],
         "converters": {k: list(v) for k, v in config.CONVERTER_DIALECTS.items()},
         "converter_summary": config.converter_summary(source),
@@ -166,6 +168,11 @@ def save(name: str, body: dict[str, Any], check_target: bool = False, create_cat
         if body["source"] not in config.SOURCES:
             raise ServiceError(f"Unknown source system '{body['source']}'.")
         new["source"] = body["source"]
+    if "target" in body:
+        try:
+            new["target"] = _mod(raw, "targets").normalise(body["target"])
+        except Exception as e:  # noqa: BLE001 - TargetError of this warehouse
+            raise ServiceError(str(e)) from None
     if "transpiler" in body:
         t = str(body["transpiler"] or "auto").lower()
         if t == "auto":

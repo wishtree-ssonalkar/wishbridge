@@ -15,6 +15,7 @@ dependencies = [
     "openpyxl>=3.1",
     "databricks-sdk>=0.40",
     "pyodbc>=5; sys_platform == 'win32'",
+    "sqlglot>=25",
 ]
 
 [project.optional-dependencies]

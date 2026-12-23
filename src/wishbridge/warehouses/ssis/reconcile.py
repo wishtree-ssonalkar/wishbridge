@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from . import lakebridge
+from . import targets as _targets
 from .config import ProjectConfig
 from .dbx import SqlError, Warehouse
 from .state import save_step
@@ -98,6 +99,7 @@ def row_counts(tables: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run_reconcile(cfg: ProjectConfig, full: bool = False, wh: Warehouse | None = None) -> dict[str, Any]:
+    _targets.require_databricks(cfg, "Comparing the data")
     if full:
         out = lakebridge.reconcile(cfg)
         result = {"mode": "full", "output": out[-4000:], "summary": {"tables": None, "matched": None}}

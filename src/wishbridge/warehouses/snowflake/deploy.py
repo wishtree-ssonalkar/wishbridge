@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import targets as _targets
 from .config import ProjectConfig, looks_like_prod
 from .dbx import SqlError, Warehouse
 from .sqltext import split_statements, statement_kind
@@ -143,6 +144,7 @@ def _upload(wh: Warehouse, cfg: ProjectConfig, f: dict[str, Any], schema_map: di
 
 def run_deploy(cfg: ProjectConfig, execute_dml: bool = False, allow_prod: bool = False, recreate: bool = False,
                wh: Warehouse | None = None) -> dict[str, Any]:
+    _targets.require_databricks(cfg, "Deploy")
     if looks_like_prod(cfg.target_schema) and not allow_prod:
         raise SqlError(f"Target {cfg.target_schema} looks like production. Deploy to a dev schema or pass --allow-prod.")
     convert = load_state(cfg).get("convert")

@@ -255,5 +255,5 @@ estimate:
 
 def render_template(name: str, source: str) -> str:
     name_id = re.sub(r"[^a-z0-9_]", "_", name.lower())
-    schema_map = f"\n  dbo: main.wishbridge_{name_id}" if source in ("mssql", "synapse") else "         # e.g. {SALES: main.sales}"
+    schema_map = f"\n  dbo: main.wishbridge_{name_id}" if source in ("mssql", "synapse", "fabric") else "         # e.g. {SALES: main.sales}"
     return PROJECT_TEMPLATE.format(name=name, name_id=name_id, source=source, sources=", ".join(SOURCES), schema_map=schema_map)

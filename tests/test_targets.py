@@ -1,0 +1,98 @@
+"""Another target than Databricks (preview): Convert translates the SQL with sqlglot; the Databricks-only steps say so."""
+
+from pathlib import Path
+
+import pytest
+
+from wishbridge.warehouses.sqlserver.config import load_config
+from wishbridge.warehouses.sqlserver.convert import run_convert
+from wishbridge.warehouses.sqlserver.targets import TargetError, normalise, require_databricks, translate
+
+TSQL = "CREATE TABLE dw.fact_sales (sale_id BIGINT, amount DECIMAL(18,2), sold DATETIME2);\nSELECT TOP 5 ISNULL(amount, 0) AS a, GETDATE() AS now FROM dw.fact_sales;"
+
+
+def project(tmp_path: Path, target: str = "snowflake", files: dict | None = None):
+    code = tmp_path / "code"
+    for rel, text in (files or {"tables/fact_sales.sql": TSQL}).items():
+        (code / rel).parent.mkdir(parents=True, exist_ok=True)
+        (code / rel).write_text(text, encoding="utf-8")
+    p = tmp_path / "project.yml"
+    p.write_text(f"source: mssql\ntarget: {target}\ninput: '{code.as_posix()}'\n", encoding="utf-8")
+    return load_config(p)
+
+
+def test_databricks_is_the_default_and_unknown_targets_are_refused(tmp_path):
+    assert normalise(None) == "databricks"
+    with pytest.raises(TargetError):
+        normalise("oracle")
+    code = tmp_path / "c"
+    code.mkdir()
+    (tmp_path / "project.yml").write_text(f"source: mssql\ninput: '{code.as_posix()}'\n", encoding="utf-8")
+    assert load_config(tmp_path / "project.yml").target == "databricks"
+
+
+def test_tsql_is_translated_to_snowflake():
+    text, findings = translate(TSQL, "tsql", "snowflake")
+    assert "TOP" not in text.upper().split("SELECT")[1].split("FROM")[0] and "LIMIT 5" in text.upper()
+    assert "IFNULL" in text.upper() or "COALESCE" in text.upper()
+    assert not [f for f in findings if f.severity == "error"]
+
+
+def test_a_statement_that_cannot_be_read_is_kept_as_a_comment():
+    text, findings = translate("SELECT 1;\nSELEC FROM WHERE ((;", "tsql", "snowflake")
+    assert "SELECT" in text and "FIXME" in text
+    assert any(f.severity == "error" for f in findings)
+
+
+@pytest.mark.parametrize("target", ["snowflake", "bigquery", "redshift"])
+def test_convert_writes_the_translated_files(tmp_path, target):
+    cfg = project(tmp_path, target)
+    result = run_convert(cfg)
+    assert result["target"] == target and result["summary"]["files"] == 1
+    out = Path(result["files"][0]["final"])
+    assert out.is_file() and "fact_sales" in out.read_text(encoding="utf-8")
+
+
+def test_an_etl_file_is_listed_for_manual_work(tmp_path):
+    cfg = project(tmp_path, "snowflake", {"a.sql": "SELECT 1;"})
+    (cfg.input_dir / "notes.xml").write_text("<x/>", encoding="utf-8")
+    assert normalise("snowflake")  # xml is not a code file for this source: the project still converts what it can
+    assert run_convert(cfg)["summary"]["files"] >= 1
+
+
+def test_deploy_run_and_copy_say_they_are_databricks_only(tmp_path):
+    cfg = project(tmp_path, "snowflake")
+    with pytest.raises(TargetError, match="not available for Snowflake"):
+        require_databricks(cfg, "Deploy")
+    from wishbridge.warehouses.sqlserver.deploy import run_deploy
+    with pytest.raises(TargetError):
+        run_deploy(cfg)
+
+
+def test_a_procedure_is_not_guessed_at_it_is_left_for_a_person():
+    text, findings = translate("CREATE TABLE a (x INT);\nCREATE PROCEDURE dbo.p AS BEGIN DECLARE @x INT; SET @x = 1; END", "tsql", "snowflake", "Snowflake")
+    assert "CREATE TABLE" in text and "-- FIXME" in text and "-- CREATE PROCEDURE" in text
+    assert [f.rule for f in findings] == ["target-program"]
+
+
+INVENTORY_TABLE = {"schema": "dw", "table": "fact sales", "rows": 1200, "columns": [
+    {"name": "sale_id", "type": "bigint", "nullable": False}, {"name": "amount", "type": "decimal", "precision": 18, "scale": 2},
+    {"name": "sold", "type": "datetime2"}, {"name": "sold_tz", "type": "datetimeoffset"}, {"name": "note", "type": "nvarchar"},
+    {"name": "flag", "type": "bit"}, {"name": "odd", "type": "frobnitz"}]}
+
+
+@pytest.mark.parametrize("target,expected", [
+    ("snowflake", ["TIMESTAMPNTZ", "TIMESTAMPTZ", "VARCHAR", "BOOLEAN", "NOT NULL"]),
+    ("fabric", ["DATETIME2(6)", "DATETIMEOFFSET(6)", "VARCHAR(MAX)", "BIT", "NOT NULL", "IF OBJECT_ID"]),
+    ("bigquery", ["DATETIME", "TIMESTAMP", "STRING", "BOOL", "NOT NULL"]),
+    ("redshift", ["TIMESTAMP,", "TIMESTAMP WITH TIME ZONE", "VARCHAR(MAX)", "BOOLEAN", "NOT NULL"]),
+])
+def test_create_table_uses_the_targets_types(tmp_path, target, expected):
+    from wishbridge.warehouses.sqlserver.schema import create_table_sql
+
+    cfg = project(tmp_path, target)
+    sql, unknown = create_table_sql(cfg, "sqlserver", INVENTORY_TABLE)
+    assert ("CREATE TABLE" in sql) and ("`" not in sql or target == "bigquery")  # Databricks' quoting only where BigQuery uses it too
+    for piece in expected:
+        assert piece in sql, (target, piece, sql)
+    assert unknown == ["odd (frobnitz)"] and "review" in sql

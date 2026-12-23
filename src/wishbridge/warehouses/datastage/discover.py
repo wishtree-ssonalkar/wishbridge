@@ -189,7 +189,7 @@ def create_project_for_code(code_dir: str | Path, parent: str | Path, name: str,
     else:
         raw["input"] = str(code_dir)
     raw["databricks"].update({"catalog": catalog, "schema": schema, **({"host": host} if host else {})})
-    raw["schema_map"] = {"dbo": f"{catalog}.{schema}"} if source in ("mssql", "synapse") else {}
+    raw["schema_map"] = {"dbo": f"{catalog}.{schema}"} if source in ("mssql", "synapse", "fabric") else {}
     text = f"# WishBridge project for the code in {code_dir}\n" + (
         f"# Code copied into input/ on {rec['copied_at']} ({rec['files']} files, receipt in {RECEIPT}).\n" if copy_code
         else "# The client's folder is only read; everything WishBridge produces goes into this folder.\n")

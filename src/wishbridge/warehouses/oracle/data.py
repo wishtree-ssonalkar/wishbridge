@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from . import targets as _targets
 from .config import ProjectConfig, TableMapping, looks_like_prod
 from .dbx import SqlError, Warehouse
 from .state import save_step
@@ -64,6 +65,7 @@ def run_load(cfg: ProjectConfig, execute: bool = False, allow_prod: bool = False
              progress: Callable[[int, int, str], None] = lambda done, total, table: None) -> dict[str, Any]:
     """Copy the tables. only: copy just these Databricks tables again (the others keep their last result).
     progress(done, total, table) is called before each table."""
+    _targets.require_databricks(cfg, "Copying the data")
     plan = build_plan(cfg)
     if only:
         wanted = {x.lower() for x in only}

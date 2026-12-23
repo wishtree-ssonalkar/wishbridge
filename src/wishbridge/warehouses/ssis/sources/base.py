@@ -9,7 +9,7 @@ ERROR, WARNING, INFO = "error", "warning", "info"
 I, M, S = re.IGNORECASE, re.MULTILINE, re.DOTALL
 
 # Which source dialects a check applies to (rules.py)
-TSQL = frozenset({"mssql", "synapse"})
+TSQL = frozenset({"mssql", "synapse", "fabric"})
 SNOWFLAKE = frozenset({"snowflake"})
 ORACLE = frozenset({"oracle"})
 TERADATA = frozenset({"teradata"})

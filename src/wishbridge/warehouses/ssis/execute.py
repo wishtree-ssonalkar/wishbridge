@@ -12,6 +12,7 @@ import re
 from datetime import timedelta
 from typing import Any
 
+from . import targets as _targets
 from .config import ProjectConfig, looks_like_prod
 from .dbx import SqlError, Warehouse
 from .state import load_state, save_step
@@ -46,6 +47,7 @@ def notebooks_to_run(cfg: ProjectConfig) -> list[dict[str, Any]]:
 
 def run_execute(cfg: ProjectConfig, allow_prod: bool = False, timeout_min: int = 60,
                 wh: Warehouse | None = None) -> dict[str, Any]:
+    _targets.require_databricks(cfg, "Run")
     if looks_like_prod(cfg.target_schema) and not allow_prod:
         raise SqlError(f"Target {cfg.target_schema} looks like production. Pass --allow-prod to run notebooks there.")
     todo = notebooks_to_run(cfg)
