@@ -22,7 +22,11 @@ env:
   # The SQL warehouse given to the app as a resource named "sql-warehouse".
   - name: WISHBRIDGE_WAREHOUSE_ID
     valueFrom: "sql-warehouse"
-  # Sign-in: Databricks signs people in (single sign-on). The people named here are the administrators (comma-separated
+  # How people sign in to WishBridge itself (after Databricks lets them in): password = WishBridge's own login page, with the
+  # people and modules kept on the Admin page (as in the Supply Chain Suite); sso = Databricks identity only, no second page.
+  - name: SUITE_LOGIN
+    value: "password"
+  # The people named here are the administrators (comma-separated
   # emails); they open the Admin page and say who may use which part. The deploy script fills it in with -Admins.
   - name: SUITE_ADMINS
     value: ""
