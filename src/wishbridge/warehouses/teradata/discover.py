@@ -45,7 +45,7 @@ class CodeFolder:
     databases: list[tuple[str, Path, int]]  # (name, folder, code files) when the folder holds several databases
 
 
-def _walk(folder: Path):
+def _walk(folder: Path, extra: frozenset = frozenset()):
     """Code files under folder, skipping tool and build folders."""
     stack = [folder]
     while stack:
@@ -58,7 +58,7 @@ def _walk(folder: Path):
             if e.is_dir():
                 if e.name not in SKIP_DIRS and not e.name.startswith("."):
                     stack.append(e)
-            elif e.suffix.lower() in CODE_EXTENSIONS:
+            elif e.suffix.lower() in CODE_EXTENSIONS or e.suffix.lower() in extra:
                 yield e
 
 

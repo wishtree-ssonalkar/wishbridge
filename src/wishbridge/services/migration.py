@@ -262,7 +262,7 @@ def map_info(name: str) -> dict[str, Any]:
     folder, raw, cfg = _load(name)
     m = _mapping_mod(raw)
     local = dict(cfg.local_db or {})
-    secret_label = "" if cfg.target == "databricks" else _mod(raw, "connectors").needs_secret(cfg.target, cfg.target_connection)
+    secret_label = "" if cfg.target == "databricks" else _mod(raw, "target_connections").needs_secret(cfg.target, cfg.target_connection)
     return {"data_method": cfg.data_method, "source_catalog": cfg.source_catalog, "target_schema": cfg.target_schema,
             "catalog": cfg.catalog, "load_mode": cfg.load_mode, "rows_per_minute": getattr(m, "ROWS_PER_MINUTE", 0),
             "needs_password": (cfg.data_method == "local" and not local.get("windows_login", True)) or bool(secret_label),
@@ -309,7 +309,7 @@ def _local_password(password: str) -> None:
         from wishbridge.warehouses import module as _module
 
         os.environ[_module("ssis", "localdb").PASSWORD_ENV] = password
-        os.environ[_module("ssis", "connectors").SECRET_ENV] = password  # the target platform's password or secret
+        os.environ[_module("ssis", "target_connections").SECRET_ENV] = password  # the target platform's password or secret
 
 
 def propose_mapping(name: str, propose: bool = True) -> dict[str, Any]:
@@ -438,5 +438,5 @@ def test_connection(name: str, password: str = "") -> dict[str, Any]:
     folder, raw, cfg = _load(name)
     if cfg.target == "databricks":
         raise ServiceError("Databricks has its own workspace check (Settings, Databricks workspace).")
-    c = _mod(raw, "connectors")
+    c = _mod(raw, "target_connections")
     return c.test_connection(cfg, password or None)

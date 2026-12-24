@@ -64,8 +64,8 @@ def get(name: str) -> dict[str, Any]:
         "source": source, "source_label": cfg.source.label,
         "target": cfg.target,
         "connection": dict(raw.get("target_connection") or {}),
-        "connection_fields": _mod(raw, "connectors").FIELDS,
-        "connection_secret": {k: _mod(raw, "connectors").NEEDS_SECRET.get(k, "") for k in _mod(raw, "connectors").FIELDS},
+        "connection_fields": _mod(raw, "target_connections").FIELDS,
+        "connection_secret": {k: _mod(raw, "target_connections").NEEDS_SECRET.get(k, "") for k in _mod(raw, "target_connections").FIELDS},
         "targets": [{"key": k, "label": x.label, "status": x.status, "note": x.note} for k, x in _mod(raw, "targets").TARGETS.items()],
         "sources": [{"key": k, "label": s.label, "dialect": s.dialect} for k, s in config.SOURCES.items()],
         "converters": {k: list(v) for k, v in config.CONVERTER_DIALECTS.items()},
@@ -178,7 +178,7 @@ def save(name: str, body: dict[str, Any], check_target: bool = False, create_cat
             raise ServiceError(str(e)) from None
     if "connection" in body:  # where the data goes when the target is not Databricks (never a password)
         conn = body["connection"] if isinstance(body["connection"], dict) else {}
-        allowed = {f["key"] for fields in _mod(raw, "connectors").FIELDS.values() for f in fields}
+        allowed = {f["key"] for fields in _mod(raw, "target_connections").FIELDS.values() for f in fields}
         new["target_connection"] = {str(k): str(v).strip() for k, v in conn.items() if k in allowed and str(v).strip()}
     if "transpiler" in body:
         t = str(body["transpiler"] or "auto").lower()

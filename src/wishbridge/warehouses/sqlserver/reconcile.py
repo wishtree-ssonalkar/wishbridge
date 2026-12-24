@@ -100,9 +100,9 @@ def row_counts(tables: list[dict[str, Any]]) -> dict[str, Any]:
 
 def run_reconcile(cfg: ProjectConfig, full: bool = False, wh: Warehouse | None = None) -> dict[str, Any]:
     if not _targets.is_databricks(cfg):
-        from . import crosscopy
+        from . import copy_to_target
 
-        return crosscopy.run_reconcile(cfg)
+        return copy_to_target.run_reconcile(cfg)
     if full:
         out = lakebridge.reconcile(cfg)
         result = {"mode": "full", "output": out[-4000:], "summary": {"tables": None, "matched": None}}

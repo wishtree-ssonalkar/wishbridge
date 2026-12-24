@@ -30,8 +30,8 @@ class Target:
 
 TARGETS: dict[str, Target] = {t.key: t for t in (
     Target("databricks", "Databricks", "databricks", "supported", "Convert, deploy, run, copy the data and compare: all steps."),
-    Target("local", "Local test database (SQLite)", "sqlite", "test",
-           "Try the copy and the comparison on this computer with the sample data: no account, nothing leaves the computer."),
+    Target("local", "Practice target: a file on this computer (no account)", "sqlite", "test",
+           "A practice target: the copy and the comparison run into a small file on this computer, so you can try everything with the sample data. No account needed; nothing leaves the computer."),
     Target("snowflake", "Snowflake", "snowflake", "preview",
            "Preview: Convert translates the SQL code to Snowflake SQL. Creating tables, copying data and comparing need the connection (Settings, Connection)."),
     Target("bigquery", "Google BigQuery", "bigquery", "preview",
@@ -144,6 +144,43 @@ def status_of(findings: list[Finding]) -> str:
     return "review" if any(f.severity == WARNING for f in findings) else "ready"
 
 
+def _schedules(cfg: ProjectConfig) -> dict[str, Any]:
+    """project.yml `pipeline_schedules:` - pipeline name -> cron string, or {cron, timezone}."""
+    import yaml
+
+    try:
+        raw = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    return {str(k): v for k, v in (raw.get("pipeline_schedules") or {}).items()}
+
+
+def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target):
+    """A Fabric pipeline file -> Snowflake tasks. None when the JSON file is not a pipeline."""
+    from . import pipelines
+
+    p = pipelines.parse(read_source(src), rel.stem)
+    if p is None:
+        return None
+    entry["kind"] = "pipeline"
+    if cfg.target != "snowflake":
+        entry["converter"] = "WishBridge pipeline reader"
+        return [Finding("target-pipeline", ERROR, 1, f"Pipelines are converted to Snowflake tasks for now; for {target.label} rebuild "
+                        f"the {len(p.steps)} step(s) by hand.")]
+    conn = dict(getattr(cfg, "target_connection", None) or {})
+    text, findings, lines = pipelines.to_snowflake(
+        p, read=read, schedule=_schedules(cfg).get(p.name) or _schedules(cfg).get(rel.name), schema=conn.get("schema", ""),
+        warehouse=conn.get("warehouse", ""), translate=lambda sql: translate(sql, read, target.dialect, target.label))
+    entry["converter"] = "WishBridge pipeline reader to Snowflake tasks"
+    entry["steps"] = lines
+    if text:
+        dest = final_dir / "pipelines" / f"{p.name}.sql"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        entry["final"] = entry["converted"] = str(dest)
+    return findings
+
+
 def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any]:
     """Convert step for a target other than Databricks: translate the SQL files, list everything else for manual work."""
     target = TARGETS[cfg.target]
@@ -156,7 +193,11 @@ def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any
         src = cfg.input_dir / rel
         entry: dict[str, Any] = {"file": rel.as_posix(), "kind": "sql", "converter": f"sqlglot to {target.label}", "input": str(src),
                                  "converted": "", "final": "", "manual_override": False, "fixed": 0}
-        if rel.suffix.lower() in SQL_SUFFIXES and read:
+        if rel.suffix.lower() == ".json":
+            findings = _convert_pipeline(cfg, rel, src, entry, final_dir, read or "tsql", target)
+            if findings is None:  # some other JSON file: not part of the code
+                continue
+        elif rel.suffix.lower() in SQL_SUFFIXES and read:
             text, findings = translate(read_source(src), read, target.dialect, target.label)
             dest = final_dir / rel.with_suffix(".sql")
             dest.parent.mkdir(parents=True, exist_ok=True)

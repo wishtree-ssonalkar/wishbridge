@@ -1,7 +1,7 @@
 """Copy the data of a warehouse to a platform other than Databricks, and prove it matches.
 
 The source is a folder of exported files on this computer: one sub-folder per table (<files_root>/<table>/*.csv or
-*.parquet) or one file per table (<files_root>/<table>.csv). The target is a connection from connectors.py.
+*.parquet) or one file per table (<files_root>/<table>.csv). The target is a connection from target_connections.py.
 
 For each table: create it in the target (column types chosen for that platform), add the rows in batches, then count the
 rows and sum the numeric columns on both sides - the same checks the Databricks comparison makes.
@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .config import ProjectConfig, TableMapping
-from .connectors import ConnectionProblem, Connector, connector_for, safe_name
+from .target_connections import ConnectionProblem, Connector, connector_for, safe_name
 from .state import save_step
 
 FILE_SUFFIXES = (".csv", ".parquet", ".tsv")
@@ -241,7 +241,7 @@ class _Plan:
     """Names the tables for the written plan when there is no connection to ask (nothing is executed)."""
 
     def __init__(self, cfg: ProjectConfig):
-        from .connectors import settings_of
+        from .target_connections import settings_of
 
         self.s = settings_of(cfg)
 

@@ -25,11 +25,11 @@ def source_tables(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[str]:
     from .state import load_state
 
     if not _targets.is_databricks(cfg):
-        from . import crosscopy
+        from . import copy_to_target
 
         try:
-            return crosscopy.source_tables(cfg)
-        except crosscopy.CopyError as e:
+            return copy_to_target.source_tables(cfg)
+        except copy_to_target.CopyError as e:
             raise SqlError(str(e)) from e
     if cfg.data_method == "local":  # read the database on this computer itself
         from . import localdb
@@ -64,9 +64,9 @@ def source_tables(cfg: ProjectConfig, wh: Warehouse | None = None) -> list[str]:
 def target_tables(cfg: ProjectConfig, wh: Warehouse) -> list[str]:
     """`catalog.schema.table` names in the project's target schemas (the test schema and the schema mapping)."""
     if not _targets.is_databricks(cfg):
-        from . import crosscopy
+        from . import copy_to_target
 
-        return crosscopy.target_tables(cfg)
+        return copy_to_target.target_tables(cfg)
     schemas = [cfg.target_schema] + [v for v in cfg.schema_map.values() if v]
     out: list[str] = []
     for schema in dict.fromkeys(schemas):
@@ -169,9 +169,9 @@ def preflight(cfg: ProjectConfig, wh: Warehouse | None = None) -> dict[str, Any]
     from .state import load_state, save_step
 
     if not _targets.is_databricks(cfg):
-        from . import crosscopy
+        from . import copy_to_target
 
-        return crosscopy.preflight(cfg)
+        return copy_to_target.preflight(cfg)
     wh = wh or Warehouse(cfg)
     out: dict[str, Any] = {"source_ok": False, "source_message": "", "tables": []}
     try:

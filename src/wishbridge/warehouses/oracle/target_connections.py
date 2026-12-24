@@ -1,6 +1,6 @@
 """Connections to the platforms a warehouse can be moved to (other than Databricks).
 
-One small class per platform with the same few methods, so the copy and the comparison (crosscopy.py) are the same
+One small class per platform with the same few methods, so the copy and the comparison (copy_to_target.py) are the same
 for all of them. The drivers are imported only when a connection is opened, so nothing here needs them installed
 until someone picks that platform:
 
@@ -72,7 +72,7 @@ FIELDS: dict[str, list[dict[str, Any]]] = {
         {"key": "schema", "label": "Schema", "required": True},
     ],
     "local": [
-        {"key": "path", "label": "Test database file", "required": False, "hint": "a SQLite file; empty: target-test.db in the project folder"},
+        {"key": "path", "label": "Practice target file", "required": False, "hint": "a file on this computer (SQLite); empty: target-test.db in the project folder"},
     ],
 }
 # Which platforms ask for a password or secret when connecting
@@ -213,7 +213,7 @@ class Connector:
 class LocalConnector(Connector):
     """SQLite: a test target in a file on this computer - the whole copy and comparison can be tried without an account."""
 
-    key, label, placeholder = "local", "the local test database", "?"
+    key, label, placeholder = "local", "the practice target", "?"
 
     def _file(self) -> Path:
         p = self.s.get("path")
@@ -239,7 +239,7 @@ class LocalConnector(Connector):
     def test(self) -> str:
         self.connect()
         self.fetch("SELECT 1")
-        return f"Opened the test database {self._file()}."
+        return f"Opened the practice target file {self._file()}."
 
 
 class SnowflakeConnector(Connector):

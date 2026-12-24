@@ -10,6 +10,10 @@ phase: data-migration
 target_connection:
   path: target-test.db
 
+# Fabric pipeline schedules are not in the pipeline file: say when each pipeline runs
+pipeline_schedules:
+  nightly_load: {cron: "0 2 * * *", timezone: Asia/Kolkata}
+
 data:
   method: files
   files_root: data

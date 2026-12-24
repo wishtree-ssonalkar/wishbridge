@@ -43,9 +43,13 @@ def candidate_files(cfg: ProjectConfig) -> list[Path]:
     from .discover import _walk
 
     allowed = (ETL_SUFFIXES if cfg.source.key in ETL_SOURCES else SQL_SUFFIXES) | EXTRA_SUFFIXES.get(cfg.source.key, set())
+    extra: frozenset = frozenset()
+    if cfg.source.key == "fabric" and getattr(cfg, "target", "databricks") != "databricks":
+        allowed = allowed | {".json"}  # Fabric pipelines are read for the other targets
+        extra = frozenset({".json"})
     if not cfg.input_dir.exists():
         return []
-    return sorted(p.relative_to(cfg.input_dir) for p in _walk(cfg.input_dir) if p.suffix.lower() in allowed)
+    return sorted(p.relative_to(cfg.input_dir) for p in _walk(cfg.input_dir, extra) if p.suffix.lower() in allowed)
 
 
 def source_files(cfg: ProjectConfig) -> list[Path]:

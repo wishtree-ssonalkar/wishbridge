@@ -1,0 +1,74 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "Load daily orders",
+        "type": "Script",
+        "dependsOn": [],
+        "typeProperties": {
+          "scripts": [
+            {
+              "type": "NonQuery",
+              "text": "INSERT INTO dbo.OrdersDaily SELECT OrderId, CustomerId, OrderedAt, Total FROM dbo.Orders WHERE OrderedAt >= DATEADD(day, -1, GETDATE())"
+            }
+          ]
+        }
+      },
+      {
+        "name": "Refresh sales summary",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "Load daily orders",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_RefreshSummary]",
+          "storedProcedureParameters": {
+            "DaysBack": {
+              "value": "1",
+              "type": "Int32"
+            }
+          }
+        }
+      },
+      {
+        "name": "Copy partner file",
+        "type": "Copy",
+        "dependsOn": [],
+        "typeProperties": {
+          "source": {
+            "type": "DelimitedTextSource"
+          },
+          "sink": {
+            "type": "DataWarehouseSink"
+          }
+        }
+      },
+      {
+        "name": "Score customers",
+        "type": "TridentNotebook",
+        "dependsOn": [
+          {
+            "activity": "Refresh sales summary",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          },
+          {
+            "activity": "Copy partner file",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "notebookId": "00000000-0000-0000-0000-000000000000"
+        }
+      }
+    ]
+  }
+}

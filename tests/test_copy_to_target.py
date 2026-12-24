@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from wishbridge.warehouses.fabric import connectors, crosscopy
+from wishbridge.warehouses.fabric import target_connections, copy_to_target
 from wishbridge.warehouses.fabric.config import load_config
 from wishbridge.warehouses.fabric.data import run_load
 from wishbridge.warehouses.fabric.reconcile import run_reconcile
@@ -90,14 +90,14 @@ def test_a_plan_is_written_without_any_connection(project):
 def test_a_missing_file_is_one_failed_table_not_a_crash(project):
     shutil.rmtree(project / "data" / "Payments")
     cfg = load_config(project / "project.yml")
-    with pytest.raises(crosscopy.CopyError, match="No exported files for Payments"):
+    with pytest.raises(copy_to_target.CopyError, match="No exported files for Payments"):
         run_load(cfg, execute=True)
 
 
 def test_preflight_and_tables(project):
     cfg = load_config(project / "project.yml")
-    assert crosscopy.source_tables(cfg) == sorted(COUNTS)
-    pf = crosscopy.preflight(cfg)
+    assert copy_to_target.source_tables(cfg) == sorted(COUNTS)
+    pf = copy_to_target.preflight(cfg)
     assert pf["ready"] and pf["total_rows"] == sum(COUNTS.values())
 
 
@@ -112,8 +112,8 @@ def test_create_table_in_each_platforms_types(project, target, expected):
     text = text.replace("  path: target-test.db", "  schema: dbo\n  project: p\n  dataset: d\n  database: db\n  account: a\n  user: u\n  warehouse: w\n  server: s\n  host: h")
     (project / "project.yml").write_text(text, encoding="utf-8")
     cfg = load_config(project / "project.yml")
-    conn = connectors.CONNECTORS[target](connectors.settings_of(cfg), "", project)
-    sql = crosscopy.create_sql(cfg, conn, "Orders", crosscopy.columns_of(cfg, "dbo.Orders"))
+    conn = target_connections.CONNECTORS[target](target_connections.settings_of(cfg), "", project)
+    sql = copy_to_target.create_sql(cfg, conn, "Orders", copy_to_target.columns_of(cfg, "dbo.Orders"))
     for part in expected:
         assert part in sql, sql
 
@@ -122,18 +122,64 @@ def test_a_platform_without_settings_or_driver_says_so(project):
     cfg = load_config(project / "project.yml")
     cfg.target = "snowflake"
     cfg.target_connection = {}
-    res = connectors.test_connection(cfg)
+    res = target_connections.test_connection(cfg)
     assert not res["ok"] and "Fill in the connection first" in res["message"] and "Account identifier" in res["message"]
     cfg.target_connection = {"account": "x", "user": "u", "warehouse": "w", "database": "d", "schema": "s"}
     if importlib.util.find_spec("snowflake") is None:
-        res = connectors.test_connection(cfg, secret="x")
+        res = target_connections.test_connection(cfg, secret="x")
         assert not res["ok"] and "pip install snowflake-connector-python" in res["message"]
-    res = connectors.test_connection(cfg, secret="")  # no password: asked for, not tried
+    res = target_connections.test_connection(cfg, secret="")  # no password: asked for, not tried
     assert not res["ok"]
 
 
 def test_secrets_are_asked_for_only_where_needed():
-    assert connectors.needs_secret("snowflake") and connectors.needs_secret("redshift")
-    assert not connectors.needs_secret("bigquery") and not connectors.needs_secret("local")
-    assert not connectors.needs_secret("fabric", {"authentication": "interactive"})
-    assert connectors.needs_secret("fabric", {"authentication": "service-principal"})
+    assert target_connections.needs_secret("snowflake") and target_connections.needs_secret("redshift")
+    assert not target_connections.needs_secret("bigquery") and not target_connections.needs_secret("local")
+    assert not target_connections.needs_secret("fabric", {"authentication": "interactive"})
+    assert target_connections.needs_secret("fabric", {"authentication": "service-principal"})
+
+
+# ---------------------------------------------------------------- pipelines: Fabric pipeline -> Snowflake tasks
+
+def _snowflake_project(project):
+    text = (project / "project.yml").read_text(encoding="utf-8").replace("target: local", "target: snowflake")
+    text = text.replace("  path: target-test.db", "  account: a\n  user: u\n  warehouse: WISHBRIDGE_WH\n  database: WISHBRIDGE_TEST\n  schema: MIGRATION")
+    (project / "project.yml").write_text(text, encoding="utf-8")
+    return load_config(project / "project.yml")
+
+
+def test_a_fabric_pipeline_becomes_a_snowflake_task_graph(project):
+    from wishbridge.warehouses.fabric.convert import run_convert
+
+    cfg = _snowflake_project(project)
+    result = run_convert(cfg)
+    pipe = next(f for f in result["files"] if f["file"].endswith("nightly_load.json"))
+    assert pipe["kind"] == "pipeline"
+    assert {s["step"]: s["result"] for s in pipe["steps"]} == {
+        "Load daily orders": "converted", "Refresh sales summary": "needs review", "Copy partner file": "manual", "Score customers": "manual"}
+    sql = Path(pipe["final"]).read_text(encoding="utf-8")
+    assert "SCHEDULE = 'USING CRON 0 2 * * * Asia/Kolkata'" in sql and "WAREHOUSE = WISHBRIDGE_WH" in sql
+    assert "CREATE OR REPLACE TASK MIGRATION.NIGHTLY_LOAD_REFRESH_SALES_SUMMARY" in sql
+    assert "AFTER MIGRATION.NIGHTLY_LOAD_LOAD_DAILY_ORDERS" in sql  # waits for the step before it
+    assert "AFTER MIGRATION.NIGHTLY_LOAD_REFRESH_SALES_SUMMARY, MIGRATION.NIGHTLY_LOAD_COPY_PARTNER_FILE" in sql  # two predecessors
+    assert "CALL dbo.usp_RefreshSummary(1)" in sql
+    assert "CURRENT_TIMESTAMP" in sql and "GETDATE" not in sql  # the SQL is in Snowflake's words
+    assert "FIXME" in sql and "-- ALTER TASK MIGRATION.NIGHTLY_LOAD_START RESUME;" in sql  # nothing switched on by itself
+    assert any(f["rule"] == "pipeline-manual" for f in pipe["findings"])
+
+
+def test_a_pipeline_for_another_target_is_listed_for_manual_work(project):
+    from wishbridge.warehouses.fabric.convert import run_convert
+
+    cfg = _snowflake_project(project)
+    cfg.target = "bigquery"
+    pipe = next(f for f in run_convert(cfg)["files"] if f["file"].endswith("nightly_load.json"))
+    assert pipe["status"] == "needs-fix" and "Snowflake tasks for now" in pipe["findings"][0]["message"]
+
+
+def test_other_json_is_not_taken_for_a_pipeline(project):
+    from wishbridge.warehouses.fabric.convert import run_convert
+
+    (project / "input" / "notes.json").write_text('{"hello": 1}', encoding="utf-8")
+    cfg = _snowflake_project(project)
+    assert not any(f["file"].endswith("notes.json") for f in run_convert(cfg)["files"])

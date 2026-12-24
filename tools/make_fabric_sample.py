@@ -10,6 +10,7 @@ Redshift (or the local test database) without a real project.
 from __future__ import annotations
 
 import csv
+import json
 import random
 import sys
 import zipfile
@@ -88,6 +89,27 @@ BEGIN
 END;
 """
 
+# A Fabric (Data Factory) pipeline as it is exported: activities and what each one waits for
+PIPELINE = {
+    "properties": {
+        "activities": [
+            {"name": "Load daily orders", "type": "Script", "dependsOn": [],
+             "typeProperties": {"scripts": [{"type": "NonQuery", "text":
+                 "INSERT INTO dbo.OrdersDaily SELECT OrderId, CustomerId, OrderedAt, Total FROM dbo.Orders WHERE OrderedAt >= DATEADD(day, -1, GETDATE())"}]}},
+            {"name": "Refresh sales summary", "type": "SqlServerStoredProcedure",
+             "dependsOn": [{"activity": "Load daily orders", "dependencyConditions": ["Succeeded"]}],
+             "typeProperties": {"storedProcedureName": "[dbo].[usp_RefreshSummary]",
+                                "storedProcedureParameters": {"DaysBack": {"value": "1", "type": "Int32"}}}},
+            {"name": "Copy partner file", "type": "Copy", "dependsOn": [],
+             "typeProperties": {"source": {"type": "DelimitedTextSource"}, "sink": {"type": "DataWarehouseSink"}}},
+            {"name": "Score customers", "type": "TridentNotebook",
+             "dependsOn": [{"activity": "Refresh sales summary", "dependencyConditions": ["Succeeded"]},
+                           {"activity": "Copy partner file", "dependencyConditions": ["Succeeded"]}],
+             "typeProperties": {"notebookId": "00000000-0000-0000-0000-000000000000"}},
+        ]
+    }
+}
+
 COUNTRIES = ["India", "Germany", "Brazil", "United States", "Côte d'Ivoire", "Japan", "Norway"]
 CATEGORIES = ["Books", "Toys", "Garden", "Kitchen", "Sports", None]
 STATUSES = ["New", "Paid", "Shipped", "Closed", "Cancelled"]
@@ -112,6 +134,8 @@ def build(folder: Path = OUT, customers: int = 300, orders: int = 1200) -> dict[
     (folder / "input" / "01_create_tables.sql").write_text(SCHEMA, encoding="utf-8")
     (folder / "input" / "02_reports.sql").write_text(REPORTS, encoding="utf-8")
     (folder / "input" / "03_procedure.sql").write_text(PROCEDURE, encoding="utf-8")
+    (folder / "input" / "pipelines").mkdir(exist_ok=True)
+    (folder / "input" / "pipelines" / "nightly_load.json").write_text(json.dumps(PIPELINE, indent=2), encoding="utf-8")
 
     cust = []
     for i in range(1, customers + 1):
@@ -150,6 +174,8 @@ def build(folder: Path = OUT, customers: int = 300, orders: int = 1200) -> dict[
         "# and fill in target_connection to try the real platform). Paths are relative to this file.\n"
         "name: fabric-sample\nsource: fabric\ntarget: local\ninput: input\noutput: output\nphase: data-migration\n\n"
         "target_connection:\n  path: target-test.db\n\n"
+        "# Fabric pipeline schedules are not in the pipeline file: say when each pipeline runs\n"
+        "pipeline_schedules:\n  nightly_load: {cron: \"0 2 * * *\", timezone: Asia/Kolkata}\n\n"
         "data:\n  method: files\n  files_root: data\n  mode: overwrite\n  tables:\n"
         + "".join(f"    - {{source: dbo.{t}, target: main.wishbridge.{t}}}\n" for t in tables), encoding="utf-8")
     return {t: len(r) for t, r in zip(tables, [cust, prods, ords, items, pays])}
