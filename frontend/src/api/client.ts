@@ -92,6 +92,8 @@ export const api = {
   },
   codeFromGit: (url: string, branch: string, token: string) => request<CodeInfo>("/assessment/code/git", json({ url, branch, token })),
   pickFolder: (path: string) => request<{ path: string; note: string }>("/assessment/code/pick-folder", json({ path })),
+  volumeInfo: () => request<{ volume: string; folders: string[]; note?: string }>("/assessment/code/volume"),
+  openVolumeFolder: (path: string) => request<CodeInfo>("/assessment/code/volume", json({ path })),
   openFolder: (path: string) => request<FolderResult>("/assessment/code/folder", json({ path })),
   blankProject: (name: string, source: string, goal: string) => request<ProjectSummary>("/assessment/projects/blank", json({ name, source, goal })),
   system: () => request<SystemState>("/system"),

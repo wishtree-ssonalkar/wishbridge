@@ -102,6 +102,16 @@ def pick_folder(body: FolderPath):
     return _call(assessment.pick_folder, body.path)
 
 
+@assess.get("/code/volume")
+def code_volume_info():
+    return _call(assessment.volume_info)
+
+
+@assess.post("/code/volume")
+def code_volume(body: FolderPath):
+    return _call(assessment.open_volume_folder, body.path)
+
+
 @assess.post("/code/folder")
 def code_folder(body: FolderPath):
     return _call(assessment.open_folder, body.path)

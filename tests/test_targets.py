@@ -230,3 +230,25 @@ def test_a_real_fabric_export_with_a_script_a_procedure_call_and_a_copy_converts
                                                   translate=lambda s: (s, []))
     assert "CALL MIGRATION.usp_CloseOldOrders(30);" in sql and "INSERT INTO MIGRATION.OrdersDaily" in sql and "UPDATE" not in sql.split("Copy orders")[1]
     assert [l["result"] for l in lines] == ["converted", "needs review", "needs review"]
+
+
+def test_code_can_be_opened_from_a_volume_path_and_bad_paths_are_refused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from wishbridge import hosting
+
+    tree = {"/Volumes/c/s/v/acme": [("a.sql", False), ("sub", True)], "/Volumes/c/s/v/acme/sub": [("b.sql", False)]}
+
+    class Files:
+        def list_directory_contents(self, p):
+            return [SimpleNamespace(name=n, is_directory=d) for n, d in tree[p]]
+
+        def download(self, p):
+            return SimpleNamespace(contents=SimpleNamespace(read=lambda: p.encode()))
+
+    w = SimpleNamespace(files=Files())
+    folder = hosting.fetch_code_folder("/Volumes/c/s/v/acme", tmp_path, w)
+    assert (folder / "a.sql").read_text() == "/Volumes/c/s/v/acme/a.sql" and (folder / "sub" / "b.sql").is_file()
+    for bad in ("/Volumes/c/s", "/Volumes/c/s/v/../x", "/etc/passwd", "../x"):
+        with pytest.raises(ValueError):
+            hosting.fetch_code_folder(bad, tmp_path, w)

@@ -302,13 +302,7 @@ function FolderWay({ goal, app }: { goal: Goal; app: boolean }) {
   const [note, setNote] = useState("");
   const [code, setCode] = useState<CodeInfo | null>(null);
   if (code) return <CreateFromCode goal={goal} code={code} onBack={() => setCode(null)} />;
-  if (app)
-    return (
-      <p className="muted">
-        A folder on your computer works on the laptop only: the app runs in Databricks and cannot see it.{" "}
-        {goal === "assessment" ? "Here, use Upload the code (zip), or open a project kept in this workspace from the list below." : "Open a project kept in this workspace from the list below."}
-      </p>
-    );
+  if (app) return <VolumeWay goal={goal} />;
   async function browse() {
     setBusy(true);
     setError("");
@@ -350,6 +344,52 @@ function FolderWay({ goal, app }: { goal: Goal; app: boolean }) {
       <Help>A WishBridge project opens directly. Any other folder of SQL/ETL code (a repository, a Visual Studio database project, an export) gets a project created for it. WishBridge only reads the folder.</Help>
       <button className="btn primary" disabled={busy || !path.trim()} onClick={open}>
         {busy ? "Opening…" : "Open"}
+      </button>
+    </>
+  );
+}
+
+// -- In the Databricks app: code kept in a Unity Catalog volume
+
+function VolumeWay({ goal }: { goal: Goal }) {
+  const [info, setInfo] = useState<{ volume: string; folders: string[]; note?: string } | null>(null);
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [code, setCode] = useState<CodeInfo | null>(null);
+  useEffect(() => { api.volumeInfo().then(setInfo).catch((e) => setError(e.message)); }, []);
+  if (code) return <CreateFromCode goal={goal} code={code} onBack={() => setCode(null)} />;
+  async function open() {
+    setBusy(true);
+    setError("");
+    try {
+      setCode(await api.openVolumeFolder(path.trim()));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {error && <Alert kind="bad">{error}</Alert>}
+      <Help>The app runs in Databricks, so it cannot see folders on your computer. Put the client's code in a Unity Catalog volume (Catalog → your volume → Upload), then open it here. WishBridge only reads the folder.</Help>
+      {info?.volume && <p className="hint">Folders put in <code>{info.volume}</code> are listed below.</p>}
+      {info?.note && <Alert kind="info">{info.note}</Alert>}
+      {info && info.folders.length > 0 && (
+        <>
+          <label htmlFor="vfolder">Code folder in the workspace</label>
+          <select id="vfolder" value={info.folders.includes(path) ? path : ""} onChange={(e) => setPath(e.target.value)}>
+            <option value="">Choose a folder…</option>
+            {info.folders.map((f) => <option key={f}>{f}</option>)}
+          </select>
+        </>
+      )}
+      <label htmlFor="vpath">…or a volume path</label>
+      <input id="vpath" type="text" value={path} placeholder="/Volumes/workspace/wishbridge/projects/acme-dw-code" onChange={(e) => setPath(e.target.value)} />
+      <p className="hint">The app can read a volume only if it has been given access to it. The projects volume above always works.</p>
+      <button className="btn primary" disabled={busy || !path.trim()} onClick={open}>
+        {busy ? "Copying the code…" : "Open the code"}
       </button>
     </>
   );

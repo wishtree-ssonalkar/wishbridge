@@ -170,12 +170,22 @@ def code_folders(w=None) -> list[str]:
     return out
 
 
+_VOLUME_PATH = re.compile(r"/Volumes/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_. -]+)*")
+
+
 def fetch_code_folder(rel: str, parent: str | Path, w=None) -> Path:
-    """Copies one of code_folders() into <parent>/.wishbridge-code/<name> and returns it, ready to be looked at."""
+    """Copies a folder of code from a Unity Catalog volume into <parent>/.wishbridge-code/<name> and returns it, ready to be looked at.
+    `rel` is one of code_folders() (a folder of the projects volume), or a full path /Volumes/<catalog>/<schema>/<volume>/<folder>."""
     w = w or workspace_client()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?", rel) or ".." in rel.split("/"):
+    rel = rel.strip().rstrip("/")
+    if rel.startswith("/Volumes/"):
+        if not _VOLUME_PATH.fullmatch(rel) or ".." in rel.split("/"):
+            raise ValueError(f"'{rel}' is not a volume folder: it must look like /Volumes/<catalog>/<schema>/<volume>/<folder>")
+        remote, base = rel, rel.rstrip("/").split("/")[-1]
+    elif re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?", rel) and ".." not in rel.split("/"):
+        remote, base = f"{projects_volume()}/{rel}", rel.replace("/", "-")
+    else:
         raise ValueError(f"'{rel}' is not a folder of the workspace")
-    base = rel.replace("/", "-")
     root = Path(parent).expanduser().resolve() / ".wishbridge-code"
     dest, n = root / base, 1
     while dest.exists():
@@ -190,7 +200,11 @@ def fetch_code_folder(rel: str, parent: str | Path, w=None) -> Path:
             else:
                 (local / e.name).write_bytes(w.files.download(f"{remote}/{e.name}").contents.read())
 
-    copy(f"{projects_volume()}/{rel}", dest)
+    try:
+        copy(remote, dest)
+    except Exception as e:  # noqa: BLE001 - not found, or the app may not read it
+        raise ValueError(f"Could not read {remote}: " + (str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
+                         + ". The app can read a volume only if it has been given access to it.") from None
     return dest
 
 

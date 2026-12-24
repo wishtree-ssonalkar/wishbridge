@@ -98,6 +98,28 @@ def default_folder() -> str:
     return str(root())
 
 
+def volume_info() -> dict[str, Any]:
+    """In the Databricks app: the volume the code folders can be put in, and the ones already there."""
+    if not hosting.is_app() or not hosting.projects_volume():
+        return {"volume": "", "folders": []}
+    try:
+        return {"volume": hosting.projects_volume(), "folders": hosting.code_folders()}
+    except Exception as e:  # noqa: BLE001 - listing failed: still show where
+        return {"volume": hosting.projects_volume(), "folders": [], "note": str(e).splitlines()[0][:200]}
+
+
+def open_volume_folder(path: str) -> dict[str, Any]:
+    """Code kept in a Unity Catalog volume (a full /Volumes/... path, or a folder of the projects volume): copied into the
+    app's working folder and looked at, ready for a project."""
+    if not hosting.is_app():
+        raise ServiceError("Opening code from a volume works in the Databricks app; on the laptop use a folder.")
+    try:
+        folder = hosting.fetch_code_folder(path, root())
+    except ValueError as e:
+        raise ServiceError(str(e)) from None
+    return _describe(folder)
+
+
 def open_folder(path: str) -> dict[str, Any]:
     """A WishBridge project folder opens as a project; any other folder of code is looked at, ready for a project."""
     if hosting.is_app():
