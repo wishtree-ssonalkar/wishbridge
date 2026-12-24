@@ -162,7 +162,7 @@ def test_a_fabric_pipeline_becomes_a_snowflake_task_graph(project):
     assert "CREATE OR REPLACE TASK MIGRATION.NIGHTLY_LOAD_REFRESH_SALES_SUMMARY" in sql
     assert "AFTER MIGRATION.NIGHTLY_LOAD_LOAD_DAILY_ORDERS" in sql  # waits for the step before it
     assert "AFTER MIGRATION.NIGHTLY_LOAD_REFRESH_SALES_SUMMARY, MIGRATION.NIGHTLY_LOAD_COPY_PARTNER_FILE" in sql  # two predecessors
-    assert "CALL dbo.usp_RefreshSummary(1)" in sql
+    assert "CALL MIGRATION.usp_RefreshSummary(1)" in sql  # the procedure moves into the target schema
     assert "CURRENT_TIMESTAMP" in sql and "GETDATE" not in sql  # the SQL is in Snowflake's words
     assert "FIXME" in sql and "-- ALTER TASK MIGRATION.NIGHTLY_LOAD_START RESUME;" in sql  # nothing switched on by itself
     assert any(f["rule"] == "pipeline-manual" for f in pipe["findings"])

@@ -192,6 +192,7 @@ def to_snowflake(p: Pipeline, *, read: str, schedule: Any, schema: str, warehous
                 status, why = "needs review", "part of the SQL could not be translated"
         elif s.kind == CALL and s.procedure:
             proc = s.procedure.replace("[", "").replace("]", "")
+            proc = f"{qual}{proc.split('.')[-1]}" if qual else proc  # the procedure moves into the target schema with the tables
             body = f"  CALL {proc}({', '.join(s.arguments)});  -- move the procedure to Snowflake first"
             findings.append(Finding("pipeline-procedure", WARNING, 1, f"{s.name}: calls the procedure {proc}; it must exist in Snowflake (procedures are moved by hand)."))
             status, why = "needs review", f"calls {proc}, which has to be moved by hand"

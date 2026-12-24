@@ -112,6 +112,8 @@ export function RunStep({ o, reload, onNext }: { o: Overview; reload: () => void
   const [recreate, setRecreate] = useState(false);
   const [report, setReport] = useState(true);
   const [again, setAgain] = useState(false);
+  const [pw, setPw] = useState("");
+  const other = !!o.target_label && o.target_label !== "Databricks"; // another platform: the deploy runs on its own connection and needs its password
   const running = status?.state === "running" || o.running;
   const fromAssessment = o.phase === "code-migration" && o.converted;
 
@@ -145,8 +147,10 @@ export function RunStep({ o, reload, onNext }: { o: Overview; reload: () => void
         </Card>
       ) : fromAssessment ? (
         <Card>
-          <h2>Deploy to Databricks</h2>
-          <p>The code was analyzed and converted in the assessment. This creates the tables and code in <code>{o.target}</code>, using the converted code <b>and every hand fix from Fix code</b>.</p>
+          <h2>Deploy to {other ? o.target_label : "Databricks"}</h2>
+          {other
+            ? <p>The code was analyzed and converted. This creates the tables, procedures, functions and pipeline tasks in {o.target_label} (the database and schema of Settings), using the converted code <b>and every hand fix from Fix code</b>. Pipeline tasks are created suspended: nothing runs until you switch them on.</p>
+            : <p>The code was analyzed and converted in the assessment. This creates the tables and code in <code>{o.target}</code>, using the converted code <b>and every hand fix from Fix code</b>.</p>}
           {o.reconvert && <Alert>You changed the catalog or schema after the code was converted. The converted code is made again first; your hand fixes are kept.</Alert>}
           <div className="chk">
             <label><input type="checkbox" checked={deploy} onChange={(e) => setDeploy(e.target.checked)} /> Create the tables and code in the test schema</label>
@@ -154,8 +158,15 @@ export function RunStep({ o, reload, onNext }: { o: Overview; reload: () => void
             <label title="Only when the client's code changed since the assessment. Hand fixes are kept."><input type="checkbox" checked={again} onChange={(e) => setAgain(e.target.checked)} /> Analyze and convert again first</label>
             <label><input type="checkbox" checked={report} onChange={(e) => setReport(e.target.checked)} /> Build the report</label>
           </div>
-          <button className="btn primary" disabled={!deploy} style={{ marginTop: 12 }}
-            onClick={() => start(() => migration.run(o.name, "custom", { recreate, steps: [...(again ? ["analyze", "convert"] : []), "deploy", ...(report ? ["report"] : [])] }))}>▶ Deploy</button>
+          {other && (
+            <div style={{ marginTop: 12, maxWidth: 360 }}>
+              <label>Password for {o.target_label}</label>
+              <input type="password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} />
+              <p className="muted">Used for this run only. It is never saved.</p>
+            </div>
+          )}
+          <button className="btn primary" disabled={!deploy || (other && !pw)} style={{ marginTop: 12 }}
+            onClick={() => start(() => migration.run(o.name, "custom", { recreate, password: other ? pw : undefined, steps: [...(again ? ["analyze", "convert"] : []), "deploy", ...(report ? ["report"] : [])] }))}>▶ Deploy</button>
         </Card>
       ) : (
         <Card>

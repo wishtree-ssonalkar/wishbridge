@@ -125,6 +125,17 @@ def _into_schema(node: Any, schema: str) -> None:
             t.set("catalog", None)
 
 
+def _types_for(node: Any, write: str) -> None:
+    """Types the target has no name for: T-SQL BIT is a yes/no value, which Snowflake calls BOOLEAN."""
+    from sqlglot import exp
+
+    if write != "snowflake":
+        return
+    for dt in node.find_all(exp.DataType):
+        if dt.this == exp.DataType.Type.BIT:
+            dt.set("this", exp.DataType.Type.BOOLEAN)
+
+
 def translate(sql: str, read: str, write: str, target_label: str = "the target", schema: str = "") -> tuple[str, list[Finding]]:
     """The SQL in the target's dialect, with a finding for each statement that could not be translated or is only a guess.
     `schema` is the target's schema: tables named with another schema are moved into it."""
@@ -144,6 +155,7 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
         if schema or write == "sqlite":
             _into_schema(item, schema)
         try:
+            _types_for(item, write)
             pieces.append(item.sql(dialect=write, pretty=True) + ";")
         except sqlglot.errors.SqlglotError as e:
             findings.append(Finding("target-generate", ERROR, 1, f"Statement {i} cannot be written as {write} SQL: {str(e).splitlines()[0]}"))
@@ -157,6 +169,7 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
                 node = sqlglot.parse_one(stmt, read=read)
                 if schema or write == "sqlite":
                     _into_schema(node, schema)
+                _types_for(node, write)
                 return node.sql(dialect=write, pretty=True)
             try:
                 converted, notes = _programs.convert(text, read, write, schema, one)
