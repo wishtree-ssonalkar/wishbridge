@@ -65,7 +65,7 @@ def test_deploy_run_and_copy_say_they_are_databricks_only(tmp_path):
     with pytest.raises(TargetError, match="not available for Snowflake"):
         require_databricks(cfg, "Deploy")
     from wishbridge.warehouses.sqlserver.deploy import run_deploy
-    with pytest.raises(TargetError):
+    with pytest.raises(ValueError, match="run Convert first"):  # other targets deploy on their own connection, after Convert
         run_deploy(cfg)
 
 

@@ -17,7 +17,7 @@ from wishbridge.ui import helpers as h
 
 PHASES = ("assessment", "code-migration", "data-migration")
 LOAD_MODES = ("append", "overwrite")
-DATA_METHODS = ("federation", "files", "local")
+DATA_METHODS = ("federation", "files", "local", "live")
 FILE_FORMATS = ("PARQUET", "CSV", "JSON", "AVRO", "ORC")
 SECRET_FREE = {"catalog", "schema", "schema_map", "warehouse_id", "data_method", "source_catalog", "files_root", "file_format", "load_mode", "ai"}
 
@@ -262,7 +262,10 @@ def map_info(name: str) -> dict[str, Any]:
     folder, raw, cfg = _load(name)
     m = _mapping_mod(raw)
     local = dict(cfg.local_db or {})
-    secret_label = "" if cfg.target == "databricks" else _mod(raw, "target_connections").needs_secret(cfg.target, cfg.target_connection)
+    tc = _mod(raw, "target_connections")
+    secret_label = "" if cfg.target == "databricks" else tc.needs_secret(cfg.target, cfg.target_connection)
+    if not secret_label and cfg.data_method == "live":  # the one password box serves the source when it needs one
+        secret_label = tc.needs_secret(cfg.source.key, cfg.source_connection)
     return {"data_method": cfg.data_method, "source_catalog": cfg.source_catalog, "target_schema": cfg.target_schema,
             "catalog": cfg.catalog, "load_mode": cfg.load_mode, "rows_per_minute": getattr(m, "ROWS_PER_MINUTE", 0),
             "needs_password": (cfg.data_method == "local" and not local.get("windows_login", True)) or bool(secret_label),
@@ -310,6 +313,7 @@ def _local_password(password: str) -> None:
 
         os.environ[_module("ssis", "localdb").PASSWORD_ENV] = password
         os.environ[_module("ssis", "target_connections").SECRET_ENV] = password  # the target platform's password or secret
+        os.environ[_module("ssis", "target_connections").SOURCE_SECRET_ENV] = password  # or the source's, read live
 
 
 def propose_mapping(name: str, propose: bool = True) -> dict[str, Any]:
@@ -431,6 +435,12 @@ def failed_targets(name: str) -> list[str]:
 
 def _json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
+
+
+def test_source_connection(name: str, password: str = "") -> dict[str, Any]:
+    """Settings, Test connection to the warehouse the data is read from (data.method: live)."""
+    folder, raw, cfg = _load(name)
+    return _mod(raw, "target_connections").test_source_connection(cfg, password or None)
 
 
 def test_connection(name: str, password: str = "") -> dict[str, Any]:

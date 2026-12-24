@@ -237,6 +237,8 @@ export type FullSettings = {
   target: string;
   targets: { key: string; label: string; status: string; note: string }[];
   connection: Record<string, string>;
+  source_connection: Record<string, string>;
+  live_sources: string[];
   connection_fields: Record<string, { key: string; label: string; required: boolean; hint?: string; choices?: string[][] }[]>;
   connection_secret: Record<string, string>;
   sources: { key: string; label: string; dialect: string }[];
@@ -360,6 +362,7 @@ export const migration = {
   dbUseTables: (name: string) => request<{ message: string }>(`${mig(name)}/database/use-tables`, { method: "POST" }),
   overviewFileUrl: (name: string) => `${BASE}${mig(name)}/code-overview-file`,
   fullSettings: (name: string) => request<FullSettings>(`${mig(name)}/settings/full`),
+  testSourceConnection: (name: string, password = "") => request<{ ok: boolean; message: string }>(`${mig(name)}/test-source-connection`, json({ password })),
   testConnection: (name: string, password = "") => request<{ ok: boolean; message: string }>(`${mig(name)}/test-connection`, json({ password })),
   saveFull: (name: string, values: Record<string, unknown>, check_target = false, create_catalog = false) => request<FullSettings>(`${mig(name)}/settings/full`, put({ values, check_target, create_catalog })),
   workspace: (name: string, profile: string) => request<Workspace>(`${mig(name)}/workspace/${encodeURIComponent(profile)}`),

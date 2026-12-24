@@ -27,7 +27,7 @@ dev = ["pytest>=8"]
 snowflake = ["snowflake-connector-python"]
 bigquery = ["google-cloud-bigquery"]
 redshift = ["redshift_connector"]
-fabric = ["pyodbc"]
+fabric = ["pyodbc", "azure-identity"]
 
 [project.scripts]
 wishbridge = "wishbridge.cli:main"

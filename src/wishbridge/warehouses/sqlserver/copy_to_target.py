@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .config import ProjectConfig, TableMapping
-from .target_connections import ConnectionProblem, Connector, connector_for, safe_name
+from contextlib import contextmanager
+
+from .target_connections import ConnectionProblem, Connector, connector_for, safe_name, source_connector_for
 from .state import save_step
 
 FILE_SUFFIXES = (".csv", ".parquet", ".tsv")
@@ -31,7 +33,7 @@ TYPES: dict[str, dict[str, str]] = {
     "redshift": {"int": "BIGINT", "float": "DOUBLE PRECISION", "bool": "BOOLEAN", "date": "DATE", "timestamp": "TIMESTAMP", "text": "VARCHAR(65535)"},
     "local": {"int": "INTEGER", "float": "REAL", "bool": "INTEGER", "date": "TEXT", "timestamp": "TEXT", "text": "TEXT"},
 }
-NUMERIC = ("int", "float")
+NUMERIC = ("int", "float", "decimal")
 
 
 class CopyError(Exception):
@@ -39,6 +41,41 @@ class CopyError(Exception):
 
 
 # ------------------------------------------------------------------ the files
+
+# ------------------------------------------------------------------ a live source (data.method: live)
+
+_session: dict[str, Any] = {}  # the open source connection of the run in progress
+
+
+def is_live(cfg: ProjectConfig) -> bool:
+    return cfg.data_method == "live"
+
+
+@contextmanager
+def source_session(cfg: ProjectConfig) -> Iterator[None]:
+    """Keep one connection to a live source open for a whole run (a sign-in window should open once, not per table)."""
+    if not is_live(cfg) or "c" in _session:
+        yield
+        return
+    c = source_connector_for(cfg).connect()
+    _session["c"] = c
+    try:
+        yield
+    finally:
+        _session.pop("c", None)
+        c.close()
+
+
+def _source(cfg: ProjectConfig) -> Connector:
+    c = _session.get("c")
+    if c is None:
+        raise CopyError("Internal: the source connection is not open.")
+    return c
+
+
+def _base(source: str) -> str:
+    return source.split(".")[-1]
+
 
 def root(cfg: ProjectConfig) -> Path:
     if not cfg.files_root:
@@ -66,6 +103,16 @@ def table_files(cfg: ProjectConfig, source: str) -> list[Path]:
 
 
 def source_tables(cfg: ProjectConfig) -> list[str]:
+    if is_live(cfg):
+        try:
+            with source_session(cfg):
+                schema = _source(cfg).s.get("schema", "")
+                names = sorted(_source(cfg).list_tables())
+        except ConnectionProblem as e:
+            raise CopyError(str(e)) from e
+        if not names:
+            raise CopyError(f"No tables found in {cfg.source.label} schema {schema}.")
+        return [f"{schema}.{n}" if schema else n for n in names]
     r = root(cfg)
     names = {p.name for p in r.iterdir() if p.is_dir() and any(f.suffix.lower() in FILE_SUFFIXES for f in p.iterdir())}
     names |= {p.stem for p in r.iterdir() if p.is_file() and p.suffix.lower() in FILE_SUFFIXES}
@@ -103,7 +150,12 @@ def _read_sample(path: Path) -> Any:
 
 
 def columns_of(cfg: ProjectConfig, source: str) -> list[tuple[str, str]]:
-    """(column, logical type) read from the first file of the table."""
+    """(column, logical type) read from the first file of the table - or from the live source's information schema."""
+    if is_live(cfg):
+        try:
+            return _source(cfg).source_columns(_base(source))
+        except ConnectionProblem as e:
+            raise CopyError(str(e)) from e
     df = _read_sample(table_files(cfg, source)[0])
     return [(str(c), _logical(df[c])) for c in df.columns]
 
@@ -129,6 +181,16 @@ def read_batches(cfg: ProjectConfig, source: str, mapping: dict[str, str] | None
     """(column names, rows) in batches; `mapping` renames columns: target column -> source column."""
     import pandas as pd
 
+    if is_live(cfg):
+        names = [c for c, _ in columns_of(cfg, source)]
+        out_names = names
+        rename_live = {v: k for k, v in (mapping or {}).items()}
+        try:
+            for rows in _source(cfg).read(_base(source), names):
+                yield [rename_live.get(n, n) for n in out_names], rows
+        except ConnectionProblem as e:
+            raise CopyError(str(e)) from e
+        return
     files = table_files(cfg, source)
     types = dict(columns_of(cfg, source))
     rename = {v: k for k, v in (mapping or {}).items()}
@@ -150,9 +212,17 @@ def target_table(cfg: ProjectConfig, t: TableMapping) -> str:
     return safe_name(t.target.split(".")[-1])
 
 
+def render_type(target: str, logical: str) -> str:
+    """The column type of the target for what the column holds (a decimal keeps its precision and scale)."""
+    if logical.startswith("decimal("):
+        p, s = logical[8:-1].split(",")
+        return {"bigquery": "NUMERIC" if int(p) <= 29 and int(s) <= 9 else "BIGNUMERIC", "local": "REAL"}.get(target, f"DECIMAL({p},{s})") \
+            if target != "snowflake" else f"NUMBER({p},{s})"
+    return TYPES[target][logical]
+
+
 def create_sql(cfg: ProjectConfig, c: Connector, table: str, cols: list[tuple[str, str]]) -> str:
-    types = TYPES[cfg.target]
-    body = ",\n  ".join(f"{safe_name(n)} {types[t]}" for n, t in cols)
+    body = ",\n  ".join(f"{safe_name(n)} {render_type(cfg.target, t)}" for n, t in cols)
     q = c.qualified(table)
     if cfg.target == "fabric":  # T-SQL has no CREATE TABLE IF NOT EXISTS
         return f"IF OBJECT_ID('{q}', 'U') IS NULL\nCREATE TABLE {q} (\n  {body}\n)"
@@ -190,6 +260,11 @@ def _plan(cfg: ProjectConfig) -> list[tuple[TableMapping, list[tuple[str, str]],
 
 def run_load(cfg: ProjectConfig, execute: bool = False, only: list[str] | None = None,
              progress: Callable[[int, int, str], None] = lambda done, total, table: None) -> dict[str, Any]:
+    with source_session(cfg):
+        return _run_load(cfg, execute, only, progress)
+
+
+def _run_load(cfg: ProjectConfig, execute: bool, only: list[str] | None, progress: Callable[[int, int, str], None]) -> dict[str, Any]:
     plan = _plan(cfg)
     if only:
         wanted = {x.lower() for x in only}
@@ -263,6 +338,11 @@ def _close(a: Any, b: Any) -> bool:
 
 
 def source_profile(cfg: ProjectConfig, source: str, numeric: list[str]) -> tuple[int, list[Any]]:
+    if is_live(cfg):  # count and sum inside the source itself
+        try:
+            return _source(cfg).profile(_base(source), numeric)
+        except ConnectionProblem as e:
+            raise CopyError(str(e)) from e
     n, sums = 0, [0] * len(numeric)
     for names, rows in read_batches(cfg, source):
         n += len(rows)
@@ -273,13 +353,18 @@ def source_profile(cfg: ProjectConfig, source: str, numeric: list[str]) -> tuple
 
 
 def run_reconcile(cfg: ProjectConfig) -> dict[str, Any]:
+    with source_session(cfg):
+        return _run_reconcile(cfg)
+
+
+def _run_reconcile(cfg: ProjectConfig) -> dict[str, Any]:
     tables = []
     with connector_for(cfg) as c:
         for t in cfg.tables:
             entry: dict[str, Any] = {"source": t.source, "target": t.target}
             try:
                 cols = columns_of(cfg, t.source)
-                numeric = [n for n, ty in cols if ty in NUMERIC]
+                numeric = [n for n, ty in cols if ty.split("(")[0] in NUMERIC]
                 sn, ss = source_profile(cfg, t.source, numeric)
                 tn, ts = c.profile(target_table(cfg, t), numeric)
                 checks = [{"check": "row_count", "source": sn, "target": tn, "match": sn == tn}]
@@ -299,10 +384,19 @@ def run_reconcile(cfg: ProjectConfig) -> dict[str, Any]:
 # ------------------------------------------------------------------ before copying
 
 def preflight(cfg: ProjectConfig) -> dict[str, Any]:
+    try:
+        with source_session(cfg):
+            return _preflight(cfg)
+    except ConnectionProblem as e:
+        return {"source_ok": False, "source_message": str(e), "tables": [], "ready": False, "total_rows": 0, "minutes": 0, "missing_targets": []}
+
+
+def _preflight(cfg: ProjectConfig) -> dict[str, Any]:
     out: dict[str, Any] = {"source_ok": False, "source_message": "", "tables": []}
     try:
         names = source_tables(cfg)
-        out.update(source_ok=True, source_message=f"Found {len(names)} table(s) of exported files in {root(cfg)}.")
+        where = f"{cfg.source.label} (live)" if is_live(cfg) else f"exported files in {root(cfg)}"
+        out.update(source_ok=True, source_message=f"Found {len(names)} table(s) in {where}.")
     except CopyError as e:
         out["source_message"] = str(e)
     conn = None

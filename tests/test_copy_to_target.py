@@ -183,3 +183,63 @@ def test_other_json_is_not_taken_for_a_pipeline(project):
     (project / "input" / "notes.json").write_text('{"hello": 1}', encoding="utf-8")
     cfg = _snowflake_project(project)
     assert not any(f["file"].endswith("notes.json") for f in run_convert(cfg)["files"])
+
+
+# ---------------------------------------------------------------- reading live from the source warehouse
+
+def test_data_is_read_live_from_the_source_and_matches(project, monkeypatch):
+    import pandas as pd
+
+    src = sqlite3.connect(project / "source.db")
+    for t in COUNTS:
+        pd.read_csv(project / "data" / t / f"{t}.csv").to_sql(t, src, index=False)
+    src.close()
+    text = (project / "project.yml").read_text(encoding="utf-8").replace("method: files\n  files_root: data", "method: live")
+    text += ("\nsource_connection:\n  server: x.datawarehouse.fabric.microsoft.com\n  database: wh\n  schema: dbo\n"
+             "  authentication: interactive\n  path: source.db\n")
+    (project / "project.yml").write_text(text, encoding="utf-8")
+    monkeypatch.setitem(target_connections.SOURCE_CONNECTORS, "fabric", target_connections.LocalConnector)
+    cfg = load_config(project / "project.yml")
+    assert cfg.data_method == "live"
+    assert copy_to_target.source_tables(cfg) == ["dbo." + t for t in sorted(COUNTS)]
+    result = run_load(cfg, execute=True)
+    assert result["summary"]["loaded"] == 5 and result["summary"]["failed"] == 0
+    assert run_reconcile(cfg)["summary"] == {"tables": 5, "matched": 5, "mismatched": 0, "errors": 0}
+    pf = copy_to_target.preflight(cfg)
+    assert pf["ready"] and "(live)" in pf["source_message"] and pf["total_rows"] == sum(COUNTS.values())
+
+
+def test_live_source_without_settings_or_driver_says_so(project):
+    text = (project / "project.yml").read_text(encoding="utf-8").replace("method: files\n  files_root: data", "method: live")
+    (project / "project.yml").write_text(text, encoding="utf-8")
+    cfg = load_config(project / "project.yml")
+    res = target_connections.test_source_connection(cfg)
+    assert not res["ok"] and "Fill in the connection to Microsoft Fabric first" in res["message"]
+
+
+def test_sql_types_become_what_the_column_holds():
+    f = target_connections.logical_from_sql
+    assert [f("int"), f("bigint"), f("bit"), f("date"), f("datetime2"), f("varchar"), f("float")] == ["int", "int", "bool", "date", "timestamp", "text", "float"]
+    assert f("decimal", 12, 2) == "decimal(12,2)" and f("NUMBER", 38, 0) == "int" and f("NUMBER", 18, 4) == "decimal(18,4)"
+    assert copy_to_target.render_type("snowflake", "decimal(12,2)") == "NUMBER(12,2)"
+    assert copy_to_target.render_type("fabric", "decimal(12,2)") == "DECIMAL(12,2)"
+    assert copy_to_target.render_type("bigquery", "decimal(12,2)") == "NUMERIC"
+
+
+# ---------------------------------------------------------------- the converted code is created on the target
+
+def test_converted_code_and_pipeline_are_created_on_the_target(project):
+    from wishbridge.warehouses.fabric.deploy import run_deploy
+    from wishbridge.warehouses.fabric.targets import run_convert, split_script, translate
+
+    cfg = load_config(project / "project.yml")
+    # the schema of the code follows the target's schema
+    text, _ = translate("SELECT * FROM dbo.Orders o JOIN dbo.Customers c ON c.Id = o.CustomerId", "tsql", "snowflake", schema="MIGRATION")
+    assert "MIGRATION.Orders" in text and "dbo." not in text
+    # a body between $$ stays one statement, a FIXME comment is not a statement
+    script = "-- FIXME by hand\nCREATE TABLE a (x INT);\nCREATE TASK t AS EXECUTE IMMEDIATE $$ BEGIN\n  SELECT 1;\n  SELECT 2;\nEND; $$;\n"
+    assert [s.split()[1] for s in split_script(script)] == ["TABLE", "TASK"] and len(split_script(script)) == 2
+    run_convert(cfg)
+    result = run_deploy(cfg)  # the practice target: tables and views are created, data statements wait
+    assert result["summary"]["statements"] >= 1
+    assert all(r["ok"] for f in result["files"] if f["file"].endswith("01_create_tables.sql") for r in f["results"])

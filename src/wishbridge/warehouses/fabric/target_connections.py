@@ -19,14 +19,38 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any
+from decimal import Decimal
+from typing import Any, Iterator
 
 from .config import ProjectConfig
 
 SECRET_ENV = "WISHBRIDGE_TARGET_SECRET"
+SOURCE_SECRET_ENV = "WISHBRIDGE_SOURCE_SECRET"  # the password / client secret of a source warehouse read live
 BATCH = 5000
 
 _SAFE = re.compile(r"[^A-Za-z0-9_]")
+
+
+def logical_from_sql(data_type: Any, precision: Any = None, scale: Any = None) -> str:
+    """What a column holds, from the platform's own type name: int, float, decimal(p,s), bool, date, timestamp or text."""
+    t = str(data_type or "").strip().lower()
+    p = int(precision) if str(precision or "").isdigit() else 0
+    s = int(scale) if str(scale or "").isdigit() else 0
+    if t in ("tinyint", "smallint", "int", "integer", "bigint", "int64"):
+        return "int"
+    if t in ("decimal", "numeric", "number", "money", "smallmoney", "bignumeric"):
+        if t == "number" and s == 0:
+            return "int"
+        return f"decimal({min(p or 38, 38)},{s})" if t not in ("money", "smallmoney") else "decimal(19,4)"
+    if t in ("float", "real", "double", "double precision", "float64"):
+        return "float"
+    if t in ("bit", "boolean", "bool"):
+        return "bool"
+    if t == "date":
+        return "date"
+    if t.startswith(("datetime", "timestamp", "smalldatetime")):
+        return "timestamp"
+    return "text"
 
 
 class ConnectionProblem(Exception):
@@ -191,6 +215,34 @@ class Connector:
     def _cursor(self) -> Any:
         return self.conn.cursor()
 
+    # -- reading a table (when this platform is the source)
+    def source_columns(self, table: str) -> list[tuple[str, str]]:
+        """(column, logical type) of one table, from the platform's information schema."""
+        schema = self.s.get("schema", "")
+        where = f"UPPER(table_schema) = UPPER('{schema}') AND " if schema else ""
+        rows = self.fetch("SELECT column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns "
+                          f"WHERE {where}UPPER(table_name) = UPPER('{safe_name(table)}') ORDER BY ordinal_position")
+        if not rows:
+            raise ConnectionProblem(f"{self.label} has no table {schema + '.' if schema else ''}{table}.")
+        return [(str(r[0]), logical_from_sql(r[1], r[2], r[3])) for r in rows]
+
+    def read(self, table: str, columns: list[str]) -> Iterator[list[tuple]]:
+        """The rows of a table in batches (a list of tuples each)."""
+        self.connect()
+        cols = ", ".join(safe_name(c) for c in columns)
+        try:
+            cur = self.conn.cursor()
+            cur.execute(f"SELECT {cols} FROM {self.qualified(table)}")
+            while True:
+                batch = cur.fetchmany(BATCH * 4)
+                if not batch:
+                    break
+                yield [tuple(r) for r in batch]
+        except ConnectionProblem:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"{self.label}: {str(e).splitlines()[0][:300]}") from None
+
     def count(self, table: str) -> int:
         return int(self.fetch(f"SELECT COUNT(*) FROM {self.qualified(table)}")[0][0])
 
@@ -241,6 +293,25 @@ class LocalConnector(Connector):
         self.fetch("SELECT 1")
         return f"Opened the practice target file {self._file()}."
 
+    def source_columns(self, table: str) -> list[tuple[str, str]]:
+        rows = self.fetch(f"PRAGMA table_info({safe_name(table)})")
+        if not rows:
+            raise ConnectionProblem(f"The practice file has no table {table}.")
+        kinds = {"INTEGER": "int", "REAL": "float", "TEXT": "text", "NUMERIC": "float"}
+        return [(r[1], kinds.get(str(r[2]).upper(), "text")) for r in rows]
+
+    def insert(self, table: str, columns: list[str], rows: list[tuple]) -> int:
+        """SQLite stores no decimals, dates or booleans: they go in as numbers and ISO text."""
+        def plain(v: Any) -> Any:
+            if isinstance(v, Decimal):
+                return float(v)
+            if isinstance(v, bool):
+                return int(v)
+            if hasattr(v, "isoformat"):
+                return v.isoformat(sep=" ") if hasattr(v, "hour") else v.isoformat()
+            return v
+        return super().insert(table, columns, [tuple(plain(v) for v in r) for r in rows])
+
 
 class SnowflakeConnector(Connector):
     key, label, placeholder, pip = "snowflake", "Snowflake", "%s", "snowflake-connector-python"
@@ -261,6 +332,28 @@ class SnowflakeConnector(Connector):
         super().execute(sql)
 
 
+_credential: Any = None
+
+
+def _fabric_token() -> bytes:
+    """Sign in with Microsoft once (a browser window opens on this computer) and return the token in the form the ODBC driver wants."""
+    global _credential
+    import struct
+
+    try:
+        from azure.identity import InteractiveBrowserCredential
+    except ImportError:
+        raise ConnectionProblem("The Microsoft sign-in needs the 'azure-identity' package (pip install azure-identity), "
+                                "or choose the service principal sign-in.") from None
+    if _credential is None:
+        _credential = InteractiveBrowserCredential()
+    try:
+        token = _credential.get_token("https://database.windows.net/.default").token.encode("utf-16-le")
+    except Exception as e:  # noqa: BLE001
+        raise ConnectionProblem(f"The Microsoft sign-in did not finish: {str(e).splitlines()[0][:200]}") from None
+    return struct.pack(f"<I{len(token)}s", len(token), token)
+
+
 class FabricConnector(Connector):
     key, label, placeholder, pip = "fabric", "Microsoft Fabric", "?", "pyodbc (and the 'ODBC Driver 18 for SQL Server')"
 
@@ -274,10 +367,12 @@ class FabricConnector(Connector):
             if not self.s.get("user") or not self.secret:
                 raise ConnectionProblem("A service principal needs the client id (Settings) and the client secret (asked for each run).")
             parts += ["Authentication=ActiveDirectoryServicePrincipal", f"UID={self.s['user']}", f"PWD={self.secret}"]
-        else:
-            parts += ["Authentication=ActiveDirectoryInteractive"] + ([f"UID={self.s['user']}"] if self.s.get("user") else [])
-        conn = pyodbc.connect(";".join(parts), autocommit=False)
-        return conn
+            return pyodbc.connect(";".join(parts), autocommit=False)
+        # a Microsoft sign-in in the browser on this computer; the token is handed to the driver
+        try:
+            return pyodbc.connect(";".join(parts), autocommit=False, attrs_before={1256: _fabric_token()})
+        except ConnectionProblem:
+            raise
 
     def _cursor(self) -> Any:
         cur = self.conn.cursor()
@@ -401,6 +496,31 @@ def connector_for(cfg: ProjectConfig, secret: str | None = None) -> Connector:
     if missing:
         raise ConnectionProblem("Fill in the connection first (Settings): " + ", ".join(missing) + ".")
     return cls(s, os.environ.get(SECRET_ENV, "") if secret is None else secret, cfg.path.parent)
+
+
+SOURCE_CONNECTORS: dict[str, type[Connector]] = {"fabric": FabricConnector, "snowflake": SnowflakeConnector, "local": LocalConnector}
+
+
+def source_connector_for(cfg: ProjectConfig, secret: str | None = None) -> Connector:
+    """The connection of the warehouse the data is read from (data.method: live)."""
+    key = cfg.source.key
+    cls = SOURCE_CONNECTORS.get(key)
+    if cls is None:
+        raise ConnectionProblem(f"Reading live from {cfg.source.label} is not available yet: export its tables to files and choose 'Exported files'.")
+    s = dict(getattr(cfg, "source_connection", None) or {})
+    missing = missing_fields(key, s)
+    if missing:
+        raise ConnectionProblem(f"Fill in the connection to {cfg.source.label} first (Settings): " + ", ".join(missing) + ".")
+    return cls(s, os.environ.get(SOURCE_SECRET_ENV, "") if secret is None else secret, cfg.path.parent)
+
+
+def test_source_connection(cfg: ProjectConfig, secret: str | None = None) -> dict[str, Any]:
+    try:
+        with source_connector_for(cfg, secret) as c:
+            msg = c.test()
+        return {"ok": True, "message": msg}
+    except ConnectionProblem as e:
+        return {"ok": False, "message": str(e)}
 
 
 def test_connection(cfg: ProjectConfig, secret: str | None = None) -> dict[str, Any]:

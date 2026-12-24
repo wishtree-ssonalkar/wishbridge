@@ -17,7 +17,7 @@ PHASES = {"assessment": "Assessment - offline: analyze and convert the code",
           "code-migration": "Code migration - create the tables and code in Databricks",
           "data-migration": "Data migration - copy the data and check it matches"}
 IDENT = re.compile(r"[A-Za-z0-9_]+")
-METHODS = ("federation", "local", "files")
+METHODS = ("federation", "local", "files", "live")
 
 
 def _ui(raw: dict):
@@ -64,6 +64,8 @@ def get(name: str) -> dict[str, Any]:
         "source": source, "source_label": cfg.source.label,
         "target": cfg.target,
         "connection": dict(raw.get("target_connection") or {}),
+        "source_connection": dict(raw.get("source_connection") or {}),
+        "live_sources": sorted(_mod(raw, "target_connections").SOURCE_CONNECTORS),
         "connection_fields": _mod(raw, "target_connections").FIELDS,
         "connection_secret": {k: _mod(raw, "target_connections").NEEDS_SECRET.get(k, "") for k in _mod(raw, "target_connections").FIELDS},
         "targets": [{"key": k, "label": x.label, "status": x.status, "note": x.note} for k, x in _mod(raw, "targets").TARGETS.items()],
@@ -180,6 +182,10 @@ def save(name: str, body: dict[str, Any], check_target: bool = False, create_cat
         conn = body["connection"] if isinstance(body["connection"], dict) else {}
         allowed = {f["key"] for fields in _mod(raw, "target_connections").FIELDS.values() for f in fields}
         new["target_connection"] = {str(k): str(v).strip() for k, v in conn.items() if k in allowed and str(v).strip()}
+    if "source_connection" in body:  # the warehouse the data is read from (never a password)
+        conn = body["source_connection"] if isinstance(body["source_connection"], dict) else {}
+        allowed = {f["key"] for fields in _mod(raw, "target_connections").FIELDS.values() for f in fields}
+        new["source_connection"] = {str(k): str(v).strip() for k, v in conn.items() if k in allowed and str(v).strip()}
     if "transpiler" in body:
         t = str(body["transpiler"] or "auto").lower()
         if t == "auto":
@@ -226,7 +232,7 @@ def save(name: str, body: dict[str, Any], check_target: bool = False, create_cat
         d = {**(raw.get("data") or {}), **{k: v for k, v in body["data"].items() if k in
                                            ("method", "source_catalog", "files_root", "file_format", "mode", "local")}}
         if d.get("method") not in METHODS:
-            raise ServiceError("The data method must be federation, files or local.")
+            raise ServiceError("The data method must be federation, files, local or live.")
         if str(d.get("file_format", "PARQUET")).upper() not in mig.FILE_FORMATS:
             raise ServiceError("The file format must be PARQUET, CSV, JSON, AVRO or ORC.")
         if d.get("mode", "append") not in mig.LOAD_MODES:

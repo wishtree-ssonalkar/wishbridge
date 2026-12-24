@@ -1,7 +1,7 @@
 """Where the migrated warehouse goes: Databricks (everything is built for it) or another platform (preview).
 
 For a target other than Databricks, Convert translates the SQL code with sqlglot instead of the LakeBridge converters.
-Creating the tables, running the code and copying the data are Databricks-only for now: those steps say so plainly.
+Deploying the code (tables, views, pipeline tasks) and copying the data run on the connection of Settings; running notebooks stays Databricks-only.
 ETL jobs (SSIS, Informatica, DataStage) have no translation for another target yet: they are listed for manual work.
 """
 
@@ -111,8 +111,23 @@ def split_programs(sql: str) -> tuple[str, list[tuple[str, str]]]:
     return sql[:hits[0].start()], programs
 
 
-def translate(sql: str, read: str, write: str, target_label: str = "the target") -> tuple[str, list[Finding]]:
-    """The SQL in the target's dialect, with a finding for each statement that could not be translated or is only a guess."""
+_SYSTEM_SCHEMAS = {"information_schema", "sys", "pg_catalog"}
+
+
+def _into_schema(node: Any, schema: str) -> None:
+    """The tables of the code live in the target's schema (dbo.Orders -> MIGRATION.Orders)."""
+    from sqlglot import exp
+
+    for t in node.find_all(exp.Table):
+        db = t.args.get("db")
+        if db is not None and str(db.name).lower() not in _SYSTEM_SCHEMAS and str(db.name) != schema:
+            t.set("db", exp.to_identifier(schema) if schema else None)  # a platform without schemas (SQLite) drops it
+            t.set("catalog", None)
+
+
+def translate(sql: str, read: str, write: str, target_label: str = "the target", schema: str = "") -> tuple[str, list[Finding]]:
+    """The SQL in the target's dialect, with a finding for each statement that could not be translated or is only a guess.
+    `schema` is the target's schema: tables named with another schema are moved into it."""
     import sqlglot
     from sqlglot import exp
 
@@ -126,6 +141,8 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target")
             continue
         if isinstance(item, exp.Command):
             findings.append(Finding("target-command", WARNING, 1, f"Statement {i} ({item.name}) is passed through unchanged: check it on the target."))
+        if schema or write == "sqlite":
+            _into_schema(item, schema)
         try:
             pieces.append(item.sql(dialect=write, pretty=True) + ";")
         except sqlglot.errors.SqlglotError as e:
@@ -142,6 +159,10 @@ def status_of(findings: list[Finding]) -> str:
     if any(f.severity == ERROR for f in findings):
         return "needs-fix"
     return "review" if any(f.severity == WARNING for f in findings) else "ready"
+
+
+def _schema_of(cfg: ProjectConfig) -> str:
+    return str((getattr(cfg, "target_connection", None) or {}).get("schema") or (getattr(cfg, "target_connection", None) or {}).get("dataset") or "")
 
 
 def _schedules(cfg: ProjectConfig) -> dict[str, Any]:
@@ -170,7 +191,7 @@ def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target):
     conn = dict(getattr(cfg, "target_connection", None) or {})
     text, findings, lines = pipelines.to_snowflake(
         p, read=read, schedule=_schedules(cfg).get(p.name) or _schedules(cfg).get(rel.name), schema=conn.get("schema", ""),
-        warehouse=conn.get("warehouse", ""), translate=lambda sql: translate(sql, read, target.dialect, target.label))
+        warehouse=conn.get("warehouse", ""), translate=lambda sql: translate(sql, read, target.dialect, target.label, conn.get("schema", "")))
     entry["converter"] = "WishBridge pipeline reader to Snowflake tasks"
     entry["steps"] = lines
     if text:
@@ -179,6 +200,90 @@ def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target):
         dest.write_text(text, encoding="utf-8")
         entry["final"] = entry["converted"] = str(dest)
     return findings
+
+
+def split_script(text: str) -> list[str]:
+    """The statements of a converted file. A `$$ ... $$` block (a task or procedure body) stays in one piece;
+    lines that are only comments are dropped (a FIXME comment is something to do by hand, not a statement)."""
+    out: list[str] = []
+    cur: list[str] = []
+    in_block = False
+    for line in text.splitlines():
+        if not in_block and not cur and (not line.strip() or line.strip().startswith("--")):
+            continue
+        cur.append(line)
+        if line.count("$$") % 2:
+            in_block = not in_block
+        if not in_block and line.rstrip().endswith(";"):
+            out.append("\n".join(cur).strip())
+            cur = []
+    if "\n".join(cur).strip():
+        out.append("\n".join(cur).strip())
+    return [s for s in out if any(l.strip() and not l.strip().startswith("--") for l in s.splitlines())]
+
+
+def _kind(stmt: str) -> str:
+    w = stmt.lstrip().split(None, 1)[0].upper() if stmt.strip() else ""
+    return "ddl" if w in ("CREATE", "ALTER", "DROP", "USE", "COMMENT", "GRANT") else "dml"
+
+
+def run_deploy_target(cfg: ProjectConfig, execute_dml: bool = False, recreate: bool = False) -> dict[str, Any]:
+    """Deploy step for a target other than Databricks: run the converted code on the connection of Settings.
+    Tables, views and pipeline tasks are created (tasks stay suspended); a statement that changes data runs only
+    when asked; a file that was only listed for hand work is shown as such."""
+    from . import target_connections as tc
+    from .state import load_state
+
+    convert = load_state(cfg).get("convert")
+    if not convert:
+        raise ValueError("Nothing to deploy - run Convert first.")
+    schema = _schema_of(cfg)
+    files: list[dict[str, Any]] = []
+    try:
+        conn = tc.connector_for(cfg)
+        conn.connect()
+        conn.ensure_schema()
+    except tc.ConnectionProblem as e:
+        raise ValueError(str(e)) from e
+    try:
+        for f in convert["files"]:
+            src = None
+            if cfg.overrides_dir and (cfg.overrides_dir / f["file"]).is_file():
+                src = cfg.overrides_dir / f["file"]
+            elif f.get("final") and Path(f["final"]).is_file():
+                src = Path(f["final"])
+            if src is None:
+                files.append({"file": f["file"], "statements": 1, "passed": 0, "ok": False, "results": [
+                    {"n": 1, "kind": "file", "action": "skip", "ok": False, "error": "Not converted - rebuild it by hand (see the convert results)"}]})
+                continue
+            results = []
+            for i, stmt in enumerate(split_script(src.read_text(encoding="utf-8-sig")), 1):
+                kind = _kind(stmt)
+                if kind == "dml" and not execute_dml:
+                    results.append({"n": i, "kind": kind, "action": "skip", "ok": True, "note": "changes or reads data: runs when the data is loaded"})
+                    continue
+                run = stmt
+                if recreate and kind == "ddl" and re.match(r"\s*CREATE\s+(?:TABLE|VIEW)\b", stmt, re.I):
+                    run = re.sub(r"^(\s*)CREATE\s+", r"\1CREATE OR REPLACE ", stmt, count=1, flags=re.I)
+                try:
+                    conn.execute(run.rstrip().rstrip(";"))
+                    results.append({"n": i, "kind": kind, "action": "execute", "ok": True})
+                except Exception as e:  # noqa: BLE001
+                    msg = " ".join(str(e).split())[:300]
+                    if re.search(r"already exists|already an object", msg, re.I):
+                        results.append({"n": i, "kind": kind, "action": "exists", "ok": True, "note": "already existed - kept (use recreate to rebuild)"})
+                    else:
+                        results.append({"n": i, "kind": kind, "action": "execute", "ok": False, "error": msg, "statement": stmt[:300]})
+            passed = sum(r["ok"] for r in results)
+            files.append({"file": f["file"], "statements": len(results), "passed": passed, "ok": passed == len(results), "results": results})
+    finally:
+        conn.close()
+    summary = {"target": schema or cfg.target, "warehouse_id": "", "files": len(files), "files_ok": sum(f["ok"] for f in files),
+               "statements": sum(f["statements"] for f in files), "statements_ok": sum(f["passed"] for f in files),
+               "kept_existing": sum(1 for f in files for r in f["results"] if r["action"] == "exists"), "left_out": 0}
+    result = {"summary": summary, "files": files, "auto_fixed": {"target": schema, "schema_map": {}, "scripts_rebuilt": {}, "renamed": {}}}
+    save_step(cfg, "deploy", result)
+    return result
 
 
 def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any]:
@@ -198,7 +303,7 @@ def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any
             if findings is None:  # some other JSON file: not part of the code
                 continue
         elif rel.suffix.lower() in SQL_SUFFIXES and read:
-            text, findings = translate(read_source(src), read, target.dialect, target.label)
+            text, findings = translate(read_source(src), read, target.dialect, target.label, _schema_of(cfg))
             dest = final_dir / rel.with_suffix(".sql")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")

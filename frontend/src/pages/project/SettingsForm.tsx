@@ -19,6 +19,9 @@ function profileLabel(s: FullSettings, n: string) {
   return `${n} — ${p.host} (${state})`;
 }
 
+/** Is the data read straight from the source warehouse (not from exported files)? */
+const otherTargetLive = (s: FullSettings, canLive: boolean) => s.target !== "databricks" && canLive && s.data.method === ("live" as FullSettings["data"]["method"]);
+
 /** Step 1 · Settings: the same fields, parts and checks as the original screen. */
 export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: string; nextLabel: string; onNext: () => void; onChanged: () => void }) {
   const [s, setS] = useState<FullSettings | null>(null);
@@ -34,6 +37,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
   const [signMsg, setSignMsg] = useState<Msg>(null);
   const [secret, setSecret] = useState("");
   const [connMsg, setConnMsg] = useState<{ ok: boolean; message: string } | null>(null);
+  const [srcMsg, setSrcMsg] = useState<{ ok: boolean; message: string } | null>(null);
   const [pw, setPw] = useState({ sdb: "", local: "" });
   const [sdbMsg, setSdbMsg] = useState<Msg>(null);
   const [testMsg, setTestMsg] = useState<Msg>(null);
@@ -49,6 +53,11 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
   const connFields = s.connection_fields?.[s.target] ?? [];
   const connSecret = s.connection_secret?.[s.target] && (s.target !== "fabric" || s.connection.authentication === "service-principal") ? s.connection_secret[s.target] : "";
   const setConn = (k: string, v: string) => patch({ connection: { ...s.connection, [k]: v } });
+  const canLive = (s.live_sources ?? []).includes(s.source);
+  const live = otherTargetLive(s, canLive);
+  const srcFields = s.connection_fields?.[s.source] ?? [];
+  const setSrc = (k: string, v: string) => patch({ source_connection: { ...(s.source_connection ?? {}), [k]: v } });
+  const srcSecret = live && s.connection_secret?.[s.source] && (s.source !== "fabric" || s.source_connection?.authentication === "service-principal") ? s.connection_secret[s.source] : "";
   const db = s.databricks;
   const setDb = (k: keyof FullSettings["databricks"], v: string) => patch({ databricks: { ...db, [k]: v } });
   const setData = (p: Partial<FullSettings["data"]>) => patch({ data: { ...s.data, ...p } });
@@ -92,7 +101,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     else if (prod) problems.push("Test schema: looks like production");
     if (phase === "data-migration" && !srcDone) problems.push("Source data");
   }
-  const connMissing = otherTarget && phase === "data-migration" ? [...connFields.filter((f) => f.required && !(s.connection[f.key] || "").trim()).map((f) => f.label), ...(s.data.files_root.trim() ? [] : ["Folder with the exported files"])] : [];
+  const connMissing = otherTarget && phase === "data-migration" ? [...connFields.filter((f) => f.required && !(s.connection[f.key] || "").trim()).map((f) => f.label), ...(live ? srcFields.filter((f) => f.required && !((s.source_connection ?? {})[f.key] || "").trim()).map((f) => `${s.source_label}: ${f.label}`) : s.data.files_root.trim() ? [] : ["Folder with the exported files"])] : [];
   const ready = offline || (otherTarget ? connMissing.length === 0 : ( phase === "code-migration" ? wsOk && targetOk : phase === "data-migration" ? srcDone : false));
 
   async function run<T>(key: string, job: () => Promise<T>, done?: (r: T) => void, fail?: (m: string) => void) {
@@ -112,7 +121,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
     setErrors([]);
     setBusy("next");
     try {
-      const values: Record<string, unknown> = { target: s!.target, connection: s!.connection, phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: otherTarget ? { ...s!.data, method: "files" } : method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
+      const values: Record<string, unknown> = { target: s!.target, connection: s!.connection, source_connection: s!.source_connection ?? {}, phase, source: s!.source, transpiler: s!.transpiler, scope: s!.scope, schema_map: s!.schema_map, data: otherTarget ? { ...s!.data, method: live ? "live" : "files" } : method === "local" && !s!.data.files_root ? { ...s!.data, files_root: landing } : s!.data, autofix: s!.autofix, hours_per_issue: s!.hours_per_issue };
       if (!offline && !otherTarget) values.databricks = { profile: db.profile, host: ws?.host || profile?.host || db.host, warehouse_id: db.warehouse_id, catalog: db.catalog.trim(), schema: db.schema.trim() };
       const r = await migration.saveFull(name, values, !offline && !otherTarget, newCat || cats.length === 0);
       setS(r);
@@ -349,9 +358,44 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
               {f.hint && <p className="hint">{f.hint}</p>}
             </div>
           ))}
-          <label>Folder with the exported files{s.target !== "databricks" ? " *" : ""}</label>
-          <input value={s.data.files_root} onChange={(e) => setData({ files_root: e.target.value })} aria-label="Folder with the exported files" placeholder="e.g. D:/exports/my-warehouse" />
-          <p className="hint">One sub-folder per table with .csv or .parquet files, on this computer. The sample project has a <b>data</b> folder like this.</p>
+          {canLive && (
+            <>
+              <label>Where the data is read from</label>
+              <select value={live ? "live" : "files"} onChange={(e) => setData({ method: e.target.value as any })} aria-label="Where the data is read from">
+                <option value="live">Straight from {s.source_label} (live connection)</option>
+                <option value="files">Exported files (CSV or Parquet) on this computer</option>
+              </select>
+            </>
+          )}
+          {live ? (
+            <>
+              <h4 style={{ marginBottom: 4 }}>Connection to {s.source_label} (where the data is read from)</h4>
+              {srcFields.map((f) => (
+                <div key={f.key}>
+                  <label>{f.label}{f.required && " *"}</label>
+                  {f.choices ? (
+                    <select value={(s.source_connection ?? {})[f.key] || f.choices[0][0]} onChange={(e) => setSrc(f.key, e.target.value)} aria-label={`${s.source_label} ${f.label}`}>
+                      {f.choices.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                    </select>
+                  ) : (
+                    <input value={(s.source_connection ?? {})[f.key] || ""} onChange={(e) => setSrc(f.key, e.target.value)} aria-label={`${s.source_label} ${f.label}`} autoComplete="off" />
+                  )}
+                  {f.hint && <p className="hint">{f.hint}</p>}
+                </div>
+              ))}
+              <div className="row" style={{ alignItems: "center", marginTop: 8 }}>
+                <button className="btn" disabled={!!busy} onClick={() => run("sconn", async () => { await migration.saveFull(name, { source_connection: s.source_connection ?? {}, data: { ...s.data, method: "live" } }); return migration.testSourceConnection(name, secret); }, setSrcMsg)}>{busy === "sconn" ? "Testing…" : `Test connection to ${s.source_label}`}</button>
+                {srcMsg && <span className={srcMsg.ok ? "ok" : "bad"} role="status">{srcMsg.ok ? "✅ " : "❌ "}{srcMsg.message}</span>}
+              </div>
+              <p className="hint">The tables are read one after the other and written to {targetInfo?.label}; nothing is stored on this computer. A Microsoft sign-in opens in your browser when this app runs on your computer; for a hosted app use the service principal.</p>
+            </>
+          ) : (
+            <>
+              <label>Folder with the exported files{s.target !== "databricks" ? " *" : ""}</label>
+              <input value={s.data.files_root} onChange={(e) => setData({ files_root: e.target.value })} aria-label="Folder with the exported files" placeholder="e.g. D:/exports/my-warehouse" />
+              <p className="hint">One sub-folder per table with .csv or .parquet files, on this computer. The sample project has a <b>data</b> folder like this.</p>
+            </>
+          )}
           {connSecret && (
             <>
               <label>{connSecret}</label>
