@@ -119,3 +119,15 @@ def test_create_table_uses_the_targets_types(tmp_path, target, expected):
     for piece in expected:
         assert piece in sql, (target, piece, sql)
     assert unknown == ["odd (frobnitz)"] and "review" in sql
+
+
+def test_a_real_fabric_pipeline_export_becomes_chained_snowflake_tasks():
+    """tests/data/fabric_real_pipeline_export.json was downloaded from Fabric (Get item definition) after saving the pipeline there."""
+    from pathlib import Path
+    from wishbridge.warehouses.ssis import pipelines
+
+    text = (Path(__file__).parent / "data" / "fabric_real_pipeline_export.json").read_text(encoding="utf-8")
+    p = pipelines.parse(text, "pl_close_old_orders")
+    assert [(s.name, s.kind, s.waits_for) for s in p.steps] == [("Pause before close", "wait", []), ("Settle after close", "wait", ["Pause before close"])]
+    sql, findings, lines = pipelines.to_snowflake(p, read="fabric", schedule=None, schema="MIGRATION", warehouse="WH", translate=lambda s: (s, []))
+    assert "AFTER MIGRATION.PL_CLOSE_OLD_ORDERS_PAUSE_BEFORE_CLOSE" in sql and [l["result"] for l in lines] == ["converted", "converted"]

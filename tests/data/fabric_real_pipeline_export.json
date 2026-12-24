@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "Pause before close",
+        "type": "Wait",
+        "dependsOn": [],
+        "typeProperties": {
+          "waitTimeInSeconds": 5
+        }
+      },
+      {
+        "name": "Settle after close",
+        "type": "Wait",
+        "dependsOn": [
+          {
+            "activity": "Pause before close",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "waitTimeInSeconds": 5
+        }
+      }
+    ]
+  }
+}
