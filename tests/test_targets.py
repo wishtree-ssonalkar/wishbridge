@@ -252,3 +252,21 @@ def test_code_can_be_opened_from_a_volume_path_and_bad_paths_are_refused(tmp_pat
     for bad in ("/Volumes/c/s", "/Volumes/c/s/v/../x", "/etc/passwd", "../x"):
         with pytest.raises(ValueError):
             hosting.fetch_code_folder(bad, tmp_path, w)
+
+
+def test_code_folders_offers_a_folder_with_its_own_files_and_hides_internal_ones():
+    from types import SimpleNamespace as N
+
+    from wishbridge import hosting
+
+    tree = {"/v": [N(name="_access", is_directory=True), N(name="sample", is_directory=True), N(name="multi", is_directory=True), N(name="a.zip", is_directory=False)],
+            "/v/sample": [N(name="01.sql", is_directory=False), N(name="notebooks", is_directory=True)],
+            "/v/multi": [N(name="code", is_directory=True), N(name="ssis", is_directory=True)]}
+    w = N(files=N(list_directory_contents=lambda p: tree.get(p, [])))
+    import pytest as _p
+    mp = _p.MonkeyPatch()
+    mp.setattr(hosting, "projects_volume", lambda: "/v")
+    try:
+        assert hosting.code_folders(w) == ["multi/code", "multi/ssis", "sample"]
+    finally:
+        mp.undo()

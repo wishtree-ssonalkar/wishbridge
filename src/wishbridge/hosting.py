@@ -152,9 +152,20 @@ _NOT_CODE = {"data", "reference", "supplychain360"}  # folders on the volume tha
 
 def _dirs(w, path: str) -> list[str]:
     try:
-        return sorted(e.name for e in w.files.list_directory_contents(path) if e.is_directory and not e.name.startswith("."))
+        return sorted(e.name for e in w.files.list_directory_contents(path) if e.is_directory and not e.name.startswith((".", "_")))
     except Exception:  # noqa: BLE001 - nothing there yet, or no access: no folders
         return []
+
+
+_CODE_SUFFIXES = (".sql", ".dtsx", ".ipynb", ".py", ".json", ".ddl", ".xml", ".dsx", ".bteq", ".sqlproj")
+
+
+def _has_files(w, path: str) -> bool:
+    """True when the folder holds code files of its own (SQL, packages, notebooks...), not only sub-folders."""
+    try:
+        return any(not e.is_directory and (e.name or "").lower().endswith(_CODE_SUFFIXES) for e in w.files.list_directory_contents(path))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def code_folders(w=None) -> list[str]:
@@ -164,6 +175,9 @@ def code_folders(w=None) -> list[str]:
     root, out = projects_volume(), []
     for top in _dirs(w, root):
         if top.lower() in _NOT_CODE:
+            continue
+        if _has_files(w, f"{root}/{top}"):  # code files right in the folder: the folder itself is the code
+            out.append(top)
             continue
         subs = [s for s in _dirs(w, f"{root}/{top}") if s.lower() not in _NOT_CODE]
         out += [f"{top}/{s}" for s in subs] or [top]

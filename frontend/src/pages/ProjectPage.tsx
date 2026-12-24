@@ -42,7 +42,7 @@ function Project({ o, reload }: { o: Overview; reload: () => void }) {
       <p className="muted">
         Migrate your data warehouse and the ETL that loads it to a new platform (Databricks or Snowflake, or a preview target chosen in Settings). Assess, convert, deploy, copy the data and prove it matches.
         <br />
-        <b>{o.name}</b> · {PHASE_LABEL[o.phase]} · {o.source_label} · target {o.target_label ? `${o.target_label} (${o.target})` : o.target}
+        <b>{o.name}</b> · {PHASE_LABEL[o.phase]} · {o.source_label} · target {o.target_label && o.target_label !== "Databricks" ? o.target_label : o.target}
       </p>
       {(
         <>
