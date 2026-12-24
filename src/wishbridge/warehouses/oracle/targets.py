@@ -246,7 +246,7 @@ def split_script(text: str) -> list[str]:
         cur.append(line)
         if line.count("$$") % 2:
             in_block = not in_block
-        if not in_block and line.rstrip().endswith(";"):
+        if not in_block and re.sub(r"\s+--[^'\"]*$", "", line).rstrip().endswith(";"):  # a trailing comment does not hide the end of a statement
             out.append("\n".join(cur).strip())
             cur = []
     if "\n".join(cur).strip():

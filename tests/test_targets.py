@@ -131,3 +131,10 @@ def test_a_real_fabric_pipeline_export_becomes_chained_snowflake_tasks():
     assert [(s.name, s.kind, s.waits_for) for s in p.steps] == [("Pause before close", "wait", []), ("Settle after close", "wait", ["Pause before close"])]
     sql, findings, lines = pipelines.to_snowflake(p, read="fabric", schedule=None, schema="MIGRATION", warehouse="WH", translate=lambda s: (s, []))
     assert "AFTER MIGRATION.PL_CLOSE_OLD_ORDERS_PAUSE_BEFORE_CLOSE" in sql and [l["result"] for l in lines] == ["converted", "converted"]
+
+
+def test_a_comment_after_the_semicolon_does_not_glue_statements_together():
+    from wishbridge.warehouses.ssis.targets import split_script
+
+    text = ("CREATE TASK a AS\n  SELECT 1;  -- starts it\n\n-- Step: two\nCREATE TASK b AS\n  SELECT 2;  -- wait step\n")
+    assert len(split_script(text)) == 2
