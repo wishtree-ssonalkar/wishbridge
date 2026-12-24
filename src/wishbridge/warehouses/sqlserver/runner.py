@@ -54,6 +54,8 @@ def _supply_chain_views(cfg: ProjectConfig) -> str:
         if r.get("error"):
             return f"; supply chain views NOT built: {r['error'][:120]}"
         return f"; supply chain views built in {r['schema']} ({r['created']} views, {r['errors']} errors)"
+    except ModuleNotFoundError:
+        return ""  # this app has no supply chain module: nothing to build
     except Exception as e:  # noqa: BLE001 - an extra step: the migration itself is already done
         return f"; supply chain views not built ({str(e).splitlines()[0][:120] if str(e) else type(e).__name__})"
 
@@ -99,7 +101,7 @@ def _step(cfg: ProjectConfig, name: str, opts: dict[str, Any],
         text = f"{r['summary']['matched']}/{r['summary']['tables']} tables match"
         if r.get("mode") == "quick":
             counts = row_counts(r["tables"])
-            text += f" · {counts['source_rows']:,} rows in the source, {counts['databricks_rows']:,} in Databricks"
+            text += f" · {counts['source_rows']:,} rows in the source, {counts['databricks_rows']:,} in {_destination(cfg)}"
         return text, r
     if name == "report":
         from .report import build_report
@@ -126,7 +128,13 @@ def _step(cfg: ProjectConfig, name: str, opts: dict[str, Any],
     raise ValueError(f"Unknown step {name}")
 
 
-def _reconcile_lines(result: dict[str, Any]) -> list[str]:
+def _destination(cfg: ProjectConfig) -> str:
+    from .targets import TARGETS
+
+    return TARGETS[getattr(cfg, "target", "databricks")].label
+
+
+def _reconcile_lines(result: dict[str, Any], dest: str = "Databricks") -> list[str]:
     """One line per table for the run page: how many rows each side has, and whether they match."""
     from .reconcile import row_counts
 
@@ -137,7 +145,7 @@ def _reconcile_lines(result: dict[str, Any]) -> list[str]:
             lines.append(f"{mark.get(r['result'], '•')} {r['table']}: could not be counted")
         else:
             lines.append(f"{mark.get(r['result'], '•')} {r['table']}: {r['source']:,} rows in the source, "
-                         f"{r['databricks']:,} in Databricks" + ("" if r["result"] == "match" else f" ({r['result']})"))
+                         f"{r['databricks']:,} in {dest}" + ("" if r["result"] == "match" else f" ({r['result']})"))
     return lines
 
 
@@ -171,7 +179,7 @@ def run_pipeline(cfg: ProjectConfig, steps: list[str], opts: dict[str, Any], kee
             st["summary"], result = _step(cfg, st["name"], opts, note)
             st["state"] = "done"
             if st["name"] == "reconcile" and result.get("mode") == "quick":
-                st["details"] = _reconcile_lines(result)
+                st["details"] = _reconcile_lines(result, _destination(cfg))
             if st["name"] == "package":
                 status["package"] = result
         except Exception as e:  # noqa: BLE001 - every failure is reported in the status, never lost
