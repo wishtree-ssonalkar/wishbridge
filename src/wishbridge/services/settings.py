@@ -14,7 +14,7 @@ from wishbridge.services.assessment import ServiceError
 from wishbridge.services.migration import _load, _mod
 
 PHASES = {"assessment": "Assessment - offline: analyze and convert the code",
-          "code-migration": "Code migration - create the tables and code in Databricks",
+          "code-migration": "Code migration - create the tables and code in the new platform",
           "data-migration": "Data migration - copy the data and check it matches"}
 IDENT = re.compile(r"[A-Za-z0-9_]+")
 METHODS = ("federation", "local", "files", "live")

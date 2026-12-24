@@ -133,7 +133,7 @@ export function ReportView({ o, reload, goStep, aiPanel }: { o: Overview; reload
           <h3>Files</h3>
           <Table cols={["file", "status", "auto-fixed", "open errors", "open warnings"]} rows={c.files.map((f) => [f.file, f.label + (f.manual ? " · manual fix" : ""), f.fixed, f.errors, f.warnings])} />
           {c.items.length > 0 && (<><h3>Open items</h3><Table cols={["file", "line", "severity", "what to do"]} rows={c.items.map((x) => [x.file, x.line, x.severity, x.what])} /></>)}
-          <CompareCode name={o.name} files={c.files} />
+          <CompareCode name={o.name} files={c.files} target={o.target_label || "Databricks"} />
         </>
       )}
       {d.deploy && d.deploy.errors.length > 0 && (<><h3>Deployment errors</h3><Table cols={["file", "statement", "error"]} rows={d.deploy.errors.map((x) => [x.file, x.statement, x.error])} /></>)}
@@ -169,7 +169,7 @@ function FitCheck({ fit, scope }: { fit: NonNullable<ReportData["fit"]>; scope: 
 }
 
 const ORDER: Record<string, number> = { "needs-fix": 0, review: 1, ready: 2 };
-function CompareCode({ name, files }: { name: string; files: { file: string; status: string; label: string }[] }) {
+function CompareCode({ name, files, target = "Databricks" }: { name: string; target?: string; files: { file: string; status: string; label: string }[] }) {
   const sorted = [...files].sort((a, b) => (ORDER[a.status] ?? 3) - (ORDER[b.status] ?? 3) || a.file.localeCompare(b.file));
   const [pick, setPick] = useState(sorted[0]?.file ?? "");
   const [c, setC] = useState<Compare | null>(null);
@@ -183,7 +183,7 @@ function CompareCode({ name, files }: { name: string; files: { file: string; sta
   return (
     <>
       <h3>Original and converted code</h3>
-      <Help>Pick a file to read the client's original next to the Databricks version. This is for reading: to change the converted code, use <b>Fix code</b>.</Help>
+      <Help>Pick a file to read the client's original next to the {target} version. This is for reading: to change the converted code, use <b>Fix code</b>.</Help>
       <select value={pick} onChange={(e) => setPick(e.target.value)}>
         {sorted.map((f) => (<option key={f.file} value={f.file}>{f.file} — {f.label}</option>))}
       </select>
@@ -196,7 +196,7 @@ function CompareCode({ name, files }: { name: string; files: { file: string; sta
             {c.original != null ? <pre className="sql">{c.original}</pre> : <Alert>{c.original_note}</Alert>}
           </div>
           <div>
-            <b>Databricks version</b> {c.converted_kind && <span className="muted">({c.converted_kind})</span>}
+            <b>{target} version</b> {c.converted_kind && <span className="muted">({c.converted_kind})</span>}
             {c.converted != null ? <pre className="sql">{c.converted}</pre> : <Alert>{c.converted_note}</Alert>}
           </div>
         </div>
@@ -227,7 +227,7 @@ function Dummy({ d, name }: { d: ReportData; name: string }) {
 
 function CodeMigrationReport({ d, o, downloads, fullReport, moveOn, goStep, aiPanel }: { d: ReportData; o: Overview; downloads: ReactNode; fullReport: ReactNode; moveOn: (p: string) => void; goStep: (k: string) => void; aiPanel?: (p: string[], t: string[], page: string) => ReactNode }) {
   const dep = d.deploy;
-  if (!dep) return <Alert>Nothing has been created in Databricks yet: in <b>Run</b>, tick <i>Create the tables and code in the test schema</i> and press Start.</Alert>;
+  if (!dep) return <Alert>Nothing has been created in {o.target_label || "Databricks"} yet: in <b>Run</b>, tick <i>Create the tables and code in the test schema</i> and press Start.</Alert>;
   const s = dep.summary;
   const failed = dep.files.filter((f) => !f.ok);
   const c = d.convert;
@@ -247,7 +247,7 @@ function CodeMigrationReport({ d, o, downloads, fullReport, moveOn, goStep, aiPa
         </>
       ) : (
         <>
-          <Alert kind="ok">Everything was created in Databricks.</Alert>
+          <Alert kind="ok">Everything was created in {o.target_label || "Databricks"}.</Alert>
           <button className="btn primary" title="Switches this project to the data migration phase: map the tables and copy the data." onClick={() => moveOn("data-migration")}>Start the data migration →</button>
         </>
       )}
@@ -255,7 +255,7 @@ function CodeMigrationReport({ d, o, downloads, fullReport, moveOn, goStep, aiPa
         <Card>
           <h3>🛠 Fixed automatically by WishBridge</h3>
           <Help>Applied while deploying - your files keep the original names, so a later change of catalog or schema in Settings just works. Nothing to save.</Help>
-          {af.schema_map && <p><b>Source schemas mapped to Databricks:</b> {Object.entries(af.schema_map).map(([a, b]) => `${a} → ${b}`).join(", ")}</p>}
+          {af.schema_map && <p><b>Source schemas mapped to {o.target_label || "Databricks"}:</b> {Object.entries(af.schema_map).map(([a, b]) => `${a} → ${b}`).join(", ")}</p>}
           {af.scripts_rebuilt && <p><b>Table scripts rebuilt for <code>{af.target}</code>:</b> {Object.entries(af.scripts_rebuilt).map(([f, k]) => `${f} (${k} table${k !== 1 ? "s" : ""})`).join(", ")}</p>}
           {af.renamed && Object.keys(af.renamed).length > 0 && <Table cols={["file", "names renamed"]} rows={Object.entries(af.renamed).map(([f, k]) => [f, k])} />}
         </Card>
@@ -268,7 +268,7 @@ function CodeMigrationReport({ d, o, downloads, fullReport, moveOn, goStep, aiPa
         <More title="The converted code">
           <p>{c.summary.ready} of {c.summary.files} files ready · {c.summary.review} to review · {c.summary.needs_fix} need a fix · {c.summary.manual_overrides ?? 0} fixed by hand</p>
           {c.items.length > 0 && (<details><summary>Open items ({c.items.length})</summary><Table cols={["file", "line", "severity", "what to do"]} rows={c.items.map((x) => [x.file, x.line, x.severity, x.what])} /></details>)}
-          <CompareCode name={o.name} files={c.files} />
+          <CompareCode name={o.name} files={c.files} target={o.target_label || "Databricks"} />
         </More>
       )}
       {fullReport}

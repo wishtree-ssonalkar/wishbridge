@@ -6,7 +6,7 @@ import { AiAsk, AiBatchPanel, AiGate } from "./AiAssist";
 const ICON: Record<string, string> = { ready: "✅", review: "🟡", "needs-fix": "🔴" };
 
 /** Fix the converted code: the original next to the Databricks version, manual fixes, find and replace, the AI. */
-export function FixPanel({ name }: { name: string }) {
+export function FixPanel({ name, target = "Databricks" }: { name: string; target?: string }) {
   const [list, setList] = useState<FixList | null>(null);
   const [pick, setPick] = useState("");
   const [error, setError] = useState("");
@@ -25,7 +25,7 @@ export function FixPanel({ name }: { name: string }) {
       <Card>
         <h2>Fix the code</h2>
         <Help>
-          Some files cannot be converted completely by a tool. Pick a file: files that need a fix come first, and the boxes say what to change and on which line. The client's <b>original</b> is on the left, the <b>Databricks version</b> on the right: edit the right side and <b>Save as manual fix</b>. A manual fix is kept and used by every later run, so a new conversion never overwrites it.
+          Some files cannot be converted completely by a tool. Pick a file: files that need a fix come first, and the boxes say what to change and on which line. The client's <b>original</b> is on the left, the <b>{target} version</b> on the right: edit the right side and <b>Save as manual fix</b>. A manual fix is kept and used by every later run, so a new conversion never overwrites it.
         </Help>
         <label htmlFor="fix-file">File</label>
         <select id="fix-file" value={pick} onChange={(e) => setPick(e.target.value)}>
@@ -35,13 +35,13 @@ export function FixPanel({ name }: { name: string }) {
         </select>
       </Card>
       <Tabs tabs={{ edit: "✏️ Edit the file", ai: "✨ Ask the AI", replace: "🔎 Change many files" }} value={tab} onChange={setTab} />
-      {pick && <FileEditor key={pick} name={name} file={pick} tab={tab} onSaved={loadList} />}
+      {pick && <FileEditor key={pick} target={target} name={name} file={pick} tab={tab} onSaved={loadList} />}
       {tab === "replace" && <ReplacePanel name={name} list={list} onApplied={loadList} />}
     </>
   );
 }
 
-function FileEditor({ name, file, tab, onSaved }: { name: string; file: string; tab: "edit" | "ai" | "replace"; onSaved: () => void }) {
+function FileEditor({ name, file, tab, onSaved, target }: { name: string; target: string; file: string; tab: "edit" | "ai" | "replace"; onSaved: () => void }) {
   const [f, setF] = useState<FixFile | null>(null);
   const [text, setText] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -89,7 +89,7 @@ function FileEditor({ name, file, tab, onSaved }: { name: string; file: string; 
           {f.original && <textarea readOnly value={f.original} style={{ ...area, opacity: 0.9 }} />}
         </Card>
         <Card>
-          <h2>Databricks version {f.manual ? <Pill kind="ok">manual fix</Pill> : <Pill>converted: edit to fix</Pill>}</h2>
+          <h2>{target} version {f.manual ? <Pill kind="ok">manual fix</Pill> : <Pill>converted: edit to fix</Pill>}</h2>
           {f.current === null ? (
             <Alert>The converted file is not on disk (a conversion may be running). Convert again, then come back.</Alert>
           ) : (
@@ -105,12 +105,12 @@ function FileEditor({ name, file, tab, onSaved }: { name: string; file: string; 
         </Card>
       </div>
       </>)}
-      {tab === "ai" && f.current !== null && <AiPanel name={name} file={file} current={text} onUse={async (sql) => { accept(await code.saveFix(name, file, sql)); setMsg({ ok: true, text: "Saved as a manual fix. Convert (or deploy) again to apply it." }); onSaved(); }} onSaved={() => { code.fixFile(name, file).then(accept).catch(() => undefined); onSaved(); }} />}
+      {tab === "ai" && f.current !== null && <AiPanel target={target} name={name} file={file} current={text} onUse={async (sql) => { accept(await code.saveFix(name, file, sql)); setMsg({ ok: true, text: "Saved as a manual fix. Convert (or deploy) again to apply it." }); onSaved(); }} onSaved={() => { code.fixFile(name, file).then(accept).catch(() => undefined); onSaved(); }} />}
     </>
   );
 }
 
-function AiPanel({ name, file, current, onUse, onSaved }: { name: string; file: string; current: string; onUse: (sql: string) => Promise<void>; onSaved: () => void }) {
+function AiPanel({ target, name, file, current, onUse, onSaved }: { target: string; name: string; file: string; current: string; onUse: (sql: string) => Promise<void>; onSaved: () => void }) {
   const [scope, setScope] = useState<"file" | "batch" | "ask">("file");
   return (
     <Card>
@@ -125,7 +125,7 @@ function AiPanel({ name, file, current, onUse, onSaved }: { name: string; file: 
               <label className="chk"><span><input type="radio" checked={scope === "ask"} onChange={() => setScope("ask")} /> 💬 Ask a question</span></label>
             </div>
             <div style={{ marginTop: 10 }}>
-              {scope === "file" && <FileAsk name={name} file={file} current={current} ready={c.ready} how={c.how} onUse={onUse} />}
+              {scope === "file" && <FileAsk target={target} name={name} file={file} current={current} ready={c.ready} how={c.how} onUse={onUse} />}
               {scope === "batch" && <AiBatchPanel name={name} ready={c.ready} onSaved={onSaved} />}
               {scope === "ask" && <AiAsk name={name} file={file} ready={c.ready} onSaved={onSaved} />}
             </div>
@@ -136,7 +136,7 @@ function AiPanel({ name, file, current, onUse, onSaved }: { name: string; file: 
   );
 }
 
-function FileAsk({ name, file, current, ready, how, onUse }: { name: string; file: string; current: string; ready: boolean; how: string; onUse: (sql: string) => Promise<void> }) {
+function FileAsk({ target, name, file, current, ready, how, onUse }: { target: string; name: string; file: string; current: string; ready: boolean; how: string; onUse: (sql: string) => Promise<void> }) {
   const [res, setRes] = useState<AiResult>({ state: "none" });
   const [details, setDetails] = useState("");
   const [error, setError] = useState("");
@@ -159,7 +159,7 @@ function FileAsk({ name, file, current, ready, how, onUse }: { name: string; fil
   return (
     <>
       {error && <Alert kind="bad">{error}</Alert>}
-      <Help>Sends this file's original, the Databricks version (with your unsaved edits) and the open issues, never data. {ready ? `Uses ${how}.` : "The AI is not connected yet: see above."}</Help>
+      <Help>Sends this file's original, the {target} version (with your unsaved edits) and the open issues, never data. {ready ? `Uses ${how}.` : "The AI is not connected yet: see above."}</Help>
       <label htmlFor="ai-details">Extra details for the AI (optional)</label>
       <textarea id="ai-details" rows={3} value={details} placeholder="e.g. a catalog or schema name to use, a call to remove, or how a step should behave." onChange={(e) => setDetails(e.target.value)} />
       <div className="row" style={{ marginTop: 10 }}>
