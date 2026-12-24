@@ -233,13 +233,13 @@ class Connector:
             raise ConnectionProblem(f"{self.label} has no table {schema + '.' if schema else ''}{table}.")
         return [(str(r[0]), logical_from_sql(r[1], r[2], r[3])) for r in rows]
 
-    def read(self, table: str, columns: list[str]) -> Iterator[list[tuple]]:
-        """The rows of a table in batches (a list of tuples each)."""
+    def read(self, table: str, columns: list[str], where: str = "") -> Iterator[list[tuple]]:
+        """The rows of a table in batches (a list of tuples each); `where` keeps only the rows that match."""
         self.connect()
         cols = ", ".join(col_name(self.key, c) for c in columns)
         try:
             cur = self.conn.cursor()
-            cur.execute(f"SELECT {cols} FROM {self.qualified(table)}")
+            cur.execute(f"SELECT {cols} FROM {self.qualified(table)}" + (f" WHERE {where}" if where else ""))
             while True:
                 batch = cur.fetchmany(BATCH * 4)
                 if not batch:

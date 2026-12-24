@@ -177,8 +177,33 @@ def _clean(df: Any, types: dict[str, str]) -> list[tuple]:
     return [tuple(r) for r in df.itertuples(index=False, name=None)]
 
 
-def read_batches(cfg: ProjectConfig, source: str, mapping: dict[str, str] | None = None) -> Iterator[tuple[list[str], list[tuple]]]:
-    """(column names, rows) in batches; `mapping` renames columns: target column -> source column."""
+def _newer(a: Any, b: Any) -> bool:
+    """a is greater than b; values of different kinds (a date and its text) are compared as text."""
+    try:
+        return bool(a > b)
+    except TypeError:
+        return str(a) > str(b)
+
+
+def sql_literal(v: Any) -> str:
+    """A value written into SQL (the newest value seen in the target, for an incremental copy)."""
+    import datetime as dt
+
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (int, float)) or type(v).__name__ == "Decimal":
+        return str(v)
+    if isinstance(v, dt.datetime):
+        return "'" + v.isoformat(sep=" ") + "'"
+    if isinstance(v, dt.date):
+        return "'" + v.isoformat() + "'"
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def read_batches(cfg: ProjectConfig, source: str, mapping: dict[str, str] | None = None,
+                 after: tuple[str, Any] | None = None) -> Iterator[tuple[list[str], list[tuple]]]:
+    """(column names, rows) in batches; `mapping` renames columns: target column -> source column.
+    `after` = (source column, value): only the rows where that column is greater than the value (an incremental copy)."""
     import pandas as pd
 
     if is_live(cfg):
@@ -186,7 +211,8 @@ def read_batches(cfg: ProjectConfig, source: str, mapping: dict[str, str] | None
         out_names = names
         rename_live = {v: k for k, v in (mapping or {}).items()}
         try:
-            for rows in _source(cfg).read(_base(source), names):
+            where = f"{col_name(_source(cfg).key, after[0])} > {sql_literal(after[1])}" if after and after[1] is not None else ""
+            for rows in _source(cfg).read(_base(source), names, where):
                 yield [rename_live.get(n, n) for n in out_names], rows
         except ConnectionProblem as e:
             raise CopyError(str(e)) from e
@@ -203,6 +229,9 @@ def read_batches(cfg: ProjectConfig, source: str, mapping: dict[str, str] | None
             frames = pd.read_csv(f, chunksize=CHUNK, dtype=dt, sep="\t" if suffix == ".tsv" else ",")
         for df in frames:
             rows = _clean(df, types)
+            if after and after[1] is not None and str(after[0]) in df.columns:
+                i = list(df.columns).index(str(after[0]))
+                rows = [r for r in rows if r[i] is not None and _newer(r[i], after[1])]
             yield [rename.get(str(c), str(c)) for c in df.columns], rows
 
 
@@ -227,6 +256,30 @@ def create_sql(cfg: ProjectConfig, c: Connector, table: str, cols: list[tuple[st
     if cfg.target == "fabric":  # T-SQL has no CREATE TABLE IF NOT EXISTS
         return f"IF OBJECT_ID('{q}', 'U') IS NULL\nCREATE TABLE {q} (\n  {body}\n)"
     return f"CREATE TABLE IF NOT EXISTS {q} (\n  {body}\n)"
+
+
+def merge_sql(cfg: ProjectConfig, c: Connector, table: str, staging: str, columns: list[str], key: list[str]) -> str:
+    """Update the rows of `table` that are in `staging` (same key), add the ones that are new."""
+    n = lambda x: col_name(cfg.target, x)  # noqa: E731
+    keys = {k.lower() for k in key}
+    on = " AND ".join(f"t.{n(k)} = s.{n(k)}" for k in key)
+    sets = ", ".join(f"{n(x)} = s.{n(x)}" for x in columns if x.lower() not in keys)
+    ins = ", ".join(n(x) for x in columns)
+    vals = ", ".join(f"s.{n(x)}" for x in columns)
+    update = f"WHEN MATCHED THEN UPDATE SET {sets} " if sets else ""
+    return f"MERGE INTO {c.qualified(table)} AS t USING {c.qualified(staging)} AS s ON {on} {update}WHEN NOT MATCHED THEN INSERT ({ins}) VALUES ({vals});"
+
+
+def upsert_statements(cfg: ProjectConfig, c: Connector, table: str, staging: str, columns: list[str], key: list[str]) -> list[str]:
+    """The statements that apply `staging` to `table`. The practice database (SQLite) has no MERGE: it removes the rows
+    with the same key and adds the staged ones, which comes to the same."""
+    if cfg.target != "local":
+        return [merge_sql(cfg, c, table, staging, columns, key)]
+    n = lambda x: col_name(cfg.target, x)  # noqa: E731
+    on = " AND ".join(f"{c.qualified(table)}.{n(k)} = s.{n(k)}" for k in key)
+    cols = ", ".join(n(x) for x in columns)
+    return [f"DELETE FROM {c.qualified(table)} WHERE EXISTS (SELECT 1 FROM {c.qualified(staging)} AS s WHERE {on})",
+            f"INSERT INTO {c.qualified(table)} ({cols}) SELECT {cols} FROM {c.qualified(staging)}"]
 
 
 def _truncate(cfg: ProjectConfig, c: Connector, table: str) -> None:
@@ -256,6 +309,41 @@ def _plan(cfg: ProjectConfig) -> list[tuple[TableMapping, list[tuple[str, str]],
             raise CopyError(f"{t.source}: a filter needs a database as the source; exported files are copied whole.")
         plan.append((t, columns_of(cfg, t.source), target_table(cfg, t)))
     return plan
+
+
+def _copy_table(cfg: ProjectConfig, c: Connector, t: TableMapping, cols: list[tuple[str, str]], name: str) -> int:
+    """Copy one table in the project's mode: append / overwrite add the rows; incremental adds only what is newer than
+    the target's newest row; upsert updates the rows that exist (same key) and adds the new ones."""
+    mode = cfg.load_mode
+    if mode == "incremental":
+        if not t.since:
+            raise CopyError(f"{t.source}: an incremental copy needs the 'new since' column (the one that grows, like ModifiedDate).")
+        tcol = next((k for k, v in t.columns.items() if v == t.since), t.since)
+        last = c.fetch(f"SELECT MAX({col_name(cfg.target, tcol)}) FROM {c.qualified(name)}")[0][0]
+        n = 0
+        for names, rows in read_batches(cfg, t.source, t.columns, after=(t.since, last)):
+            n += c.insert(name, names, rows)
+        return n
+    if mode == "upsert":
+        if not t.key:
+            raise CopyError(f"{t.source}: an upsert needs the key column(s) that identify a row.")
+        stg = f"{name}__wb_stg"
+        c.execute(create_sql(cfg, c, stg, cols))
+        _truncate(cfg, c, stg)
+        n, names = 0, []
+        try:
+            for names, rows in read_batches(cfg, t.source, t.columns):
+                n += c.insert(stg, names, rows)
+            if n:
+                for stmt in upsert_statements(cfg, c, name, stg, names, t.key):
+                    c.execute(stmt)
+        finally:
+            c.drop(stg)
+        return n
+    n = 0
+    for names, rows in read_batches(cfg, t.source, t.columns):
+        n += c.insert(name, names, rows)
+    return n
 
 
 def run_load(cfg: ProjectConfig, execute: bool = False, only: list[str] | None = None,
@@ -290,9 +378,7 @@ def _run_load(cfg: ProjectConfig, execute: bool, only: list[str] | None, progres
                 c.execute(ddl)
                 if cfg.load_mode == "overwrite":
                     _truncate(cfg, c, name)
-                n = 0
-                for names, rows in read_batches(cfg, t.source, t.columns):
-                    n += c.insert(name, names, rows)
+                n = _copy_table(cfg, c, t, cols, name)
                 entry.update(status="loaded", rows=n)
             except (ConnectionProblem, CopyError, OSError, ValueError) as e:
                 entry.update(status="failed", error=str(e).splitlines()[0][:400])

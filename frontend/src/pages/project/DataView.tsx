@@ -100,7 +100,7 @@ export function DataView({ o, reload, onNext, aiPanel }: { o: Overview; reload: 
           </label>
           <div className="wrap-x">
             <table className="table-edit">
-              <thead><tr><th style={{ width: 80 }}>Copy now</th><th>Source table</th><th>{dest} table</th>{info.filters && <th>Only rows where (optional)</th>}<th /></tr></thead>
+              <thead><tr><th style={{ width: 80 }}>Copy now</th><th>Source table</th><th>{dest} table</th>{info.filters && <th>Only rows where (optional)</th>}{info.load_mode === "upsert" && <th>Key column(s)</th>}{info.load_mode === "incremental" && <th>New-since column</th>}<th /></tr></thead>
               <tbody>
                 {rows.map((r, i) => (
                   <tr key={i}>
@@ -108,6 +108,8 @@ export function DataView({ o, reload, onNext, aiPanel }: { o: Overview; reload: 
                     <td>{free || !srcOptions.length ? <input value={r.source} placeholder="schema.table in the source, e.g. dw.FactDailySales" onChange={(e) => update(i, { source: e.target.value })} /> : <select value={r.source} onChange={(e) => update(i, { source: e.target.value })}><option value="" />{srcOptions.map((s) => (<option key={s}>{s}</option>))}</select>}</td>
                     <td>{free || !tgtOptions.length ? <input value={r.target} placeholder="catalog.schema.table; a short name gets the target schema" onChange={(e) => update(i, { target: e.target.value, exists: undefined })} /> : <select value={r.target} onChange={(e) => update(i, { target: e.target.value, exists: undefined })}><option value="" />{tgtOptions.map((s) => (<option key={s}>{s}</option>))}</select>}</td>
                     {info.filters && <td><input value={r.filter} placeholder="ModifiedDate >= '2026-10-01'" title="A condition on the source table. Empty: all rows. A table with a condition is added to, never emptied - use it for new or changed rows." onChange={(e) => update(i, { filter: e.target.value })} /></td>}
+                    {info.load_mode === "upsert" && <td><input value={r.key ?? ""} placeholder="OrderId, LineNo" title="The column(s) that identify a row. A row with the same key is updated; a new key is added." onChange={(e) => update(i, { key: e.target.value })} /></td>}
+                    {info.load_mode === "incremental" && <td><input value={r.since ?? ""} placeholder="ModifiedDate" title="A column that grows when a row is new or changed. Only rows newer than the newest one already in the target are copied." onChange={(e) => update(i, { since: e.target.value })} /></td>}
                     <td><button className="btn link danger" onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button></td>
                   </tr>
                 ))}
@@ -170,7 +172,7 @@ export function DataView({ o, reload, onNext, aiPanel }: { o: Overview; reload: 
 
           <h3>Copy</h3>
           <div className="chk" style={{ flexDirection: "column", gap: 4 }}>
-            {[["append", `Add to what is in ${dest}`], ["overwrite", `Replace what is in ${dest} (tables with a condition are only added to)`]].map(([k, l]) => (
+            {[["append", `Add to what is in ${dest}`], ["overwrite", `Replace what is in ${dest} (tables with a condition are only added to)`], ["upsert", `Update rows that exist and add new ones (needs a key column per table, set in tab 1)`], ["incremental", `Add only rows newer than the newest in ${dest} (needs a new-since column per table, set in tab 1)`]].map(([k, l]) => (
               <label key={k}><input type="radio" name="mode" checked={info.load_mode === k} onChange={() => act("mode", () => migration.setLoadMode(o.name, k), setInfo)} /> {l}</label>
             ))}
           </div>

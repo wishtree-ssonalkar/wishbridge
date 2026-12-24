@@ -71,6 +71,8 @@ class TableMapping:
     target: str
     load: bool = True  # False = compare only (e.g. an ETL job's output, produced by `wishbridge execute`)
     columns: dict[str, str] = field(default_factory=dict)  # target column -> source column (empty: same names)
+    key: list[str] = field(default_factory=list)  # upsert: the columns that identify a row (target names)
+    since: str = ""  # incremental: the column that grows with new or changed rows (e.g. ModifiedDate)
     where: str = ""  # copy only the source rows that match (e.g. ModifiedDate >= '2026-10-01'); empty: all rows
 
 
@@ -228,14 +230,16 @@ def load_config(path: str | Path) -> ProjectConfig:
         raise ConfigError("scope must be 'all' or 'recommended'")
     if cfg.data_method not in ("federation", "files", "local", "live"):
         raise ConfigError("data.method must be 'federation', 'files', 'local' or 'live'")
-    if cfg.load_mode not in ("append", "overwrite"):
-        raise ConfigError("data.mode must be 'append' or 'overwrite'")
+    if cfg.load_mode not in ("append", "overwrite", "upsert", "incremental"):
+        raise ConfigError("data.mode must be 'append', 'overwrite', 'upsert' or 'incremental'")
     for t in data.get("tables") or []:
         if isinstance(t, str):
             t = {"source": t}
         cfg.tables.append(TableMapping(source=t["source"], target=t.get("target") or cfg.map_table(t["source"]),
                                        load=bool(t.get("load", True)),
                                        columns={str(k): str(v) for k, v in (t.get("columns") or {}).items() if v},
+                                       key=[k.strip() for k in ([t["key"]] if isinstance(t.get("key"), str) else t.get("key") or []) if str(k).strip()],
+                                       since=str(t.get("since") or "").strip(),
                                        where=str(t.get("where") or "").strip()))
     return cfg
 

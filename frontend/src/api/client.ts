@@ -209,7 +209,7 @@ export type MigSettings = {
   in_app: boolean;
   options: { data_methods: string[]; file_formats: string[]; load_modes: string[] };
 };
-export type MapRow = { copy: boolean; source: string; target: string; filter: string; exists?: boolean };
+export type MapRow = { copy: boolean; source: string; target: string; filter: string; key?: string; since?: string; exists?: boolean };
 export type ColumnCheck = { source: string; target: string; status: string; detail?: string; pairs?: Record<string, string>; target_columns?: string[]; source_columns?: string[]; target_without_source?: string[]; source_not_copied?: string[] };
 export type MapInfo = { password_label?: string; target?: string; target_label?: string; data_method: string; source_catalog: string; target_schema: string; catalog: string; load_mode: string; rows_per_minute: number; needs_password: boolean; local_user: string; local_server: string; filters: boolean };
 export type Preflight = {

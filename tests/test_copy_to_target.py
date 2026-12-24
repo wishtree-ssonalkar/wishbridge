@@ -243,3 +243,63 @@ def test_converted_code_and_pipeline_are_created_on_the_target(project):
     result = run_deploy(cfg)  # the practice target: tables and views are created, data statements wait
     assert result["summary"]["statements"] >= 1
     assert all(r["ok"] for f in result["files"] if f["file"].endswith("01_create_tables.sql") for r in f["results"])
+
+
+def _table(cfg, name):
+    return next(t for t in cfg.tables if t.source.split(".")[-1] == name)
+
+
+def test_upsert_repairs_changed_and_missing_rows_without_doubling(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    db = sqlite3.connect(project / "target-test.db")
+    db.execute("UPDATE Orders SET Total = 999999 WHERE OrderId = 5")
+    db.execute("DELETE FROM Orders WHERE OrderId IN (6, 7)")
+    db.commit()
+    db.close()
+    cfg.load_mode = "upsert"
+    _table(cfg, "Orders").key = ["OrderId"]
+    result = copy_to_target.run_load(cfg, execute=True, only=[_table(cfg, "Orders").target])
+    row = next(t for t in result["tables"] if t["target"] == _table(cfg, "Orders").target)
+    assert row["status"] == "loaded", row.get("error")
+    db = sqlite3.connect(project / "target-test.db")
+    assert db.execute("SELECT COUNT(*) FROM Orders").fetchone()[0] == 1200  # nothing doubled, the two missing rows are back
+    assert db.execute("SELECT Total FROM Orders WHERE OrderId = 5").fetchone()[0] != 999999  # the changed row was updated
+    assert not db.execute("SELECT name FROM sqlite_master WHERE name LIKE '%__wb_stg'").fetchone()  # the staging table is gone
+
+
+def test_upsert_without_a_key_says_what_is_missing(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    cfg.load_mode = "upsert"
+    result = copy_to_target.run_load(cfg, execute=True, only=[_table(cfg, "Orders").target])
+    t = next(t for t in result["tables"] if t["target"] == _table(cfg, "Orders").target)
+    assert t["status"] == "failed" and "key" in t["error"]
+
+
+def test_incremental_adds_only_rows_newer_than_the_target_has(project):
+    cfg = load_config(project / "project.yml")
+    run_load(cfg, execute=True)
+    db = sqlite3.connect(project / "target-test.db")
+    cut = db.execute("SELECT OrderedAt FROM Orders ORDER BY OrderedAt LIMIT 1 OFFSET 1000").fetchone()[0]
+    gone = db.execute("DELETE FROM Orders WHERE OrderedAt > ?", (cut,)).rowcount
+    db.commit()
+    db.close()
+    assert gone > 0
+    cfg.load_mode = "incremental"
+    _table(cfg, "Orders").since = "OrderedAt"
+    result = copy_to_target.run_load(cfg, execute=True, only=[_table(cfg, "Orders").target])
+    t = next(t for t in result["tables"] if t["target"] == _table(cfg, "Orders").target)
+    assert t["status"] == "loaded" and t["rows"] == gone
+    db = sqlite3.connect(project / "target-test.db")
+    assert db.execute("SELECT COUNT(*) FROM Orders").fetchone()[0] == 1200
+
+
+def test_the_merge_statement_updates_by_key_and_adds_the_new(project):
+    cfg = load_config(project / "project.yml")
+    cfg.target = "snowflake"
+    class C:
+        def qualified(self, t): return f"DB.S.{t}"
+    sql = copy_to_target.merge_sql(cfg, C(), "Orders", "Orders__wb_stg", ["OrderId", "Total"], ["OrderId"])
+    assert sql == ("MERGE INTO DB.S.Orders AS t USING DB.S.Orders__wb_stg AS s ON t.OrderId = s.OrderId "
+                   "WHEN MATCHED THEN UPDATE SET Total = s.Total WHEN NOT MATCHED THEN INSERT (OrderId, Total) VALUES (s.OrderId, s.Total);")

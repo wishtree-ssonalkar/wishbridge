@@ -16,7 +16,7 @@ from wishbridge.services.assessment import ServiceError
 from wishbridge.ui import helpers as h
 
 PHASES = ("assessment", "code-migration", "data-migration")
-LOAD_MODES = ("append", "overwrite")
+LOAD_MODES = ("append", "overwrite", "upsert", "incremental")
 DATA_METHODS = ("federation", "files", "local", "live")
 FILE_FORMATS = ("PARQUET", "CSV", "JSON", "AVRO", "ORC")
 SECRET_FREE = {"catalog", "schema", "schema_map", "warehouse_id", "data_method", "source_catalog", "files_root", "file_format", "load_mode", "ai"}
@@ -141,7 +141,7 @@ def save_settings(name: str, patch: dict[str, Any]) -> dict[str, Any]:
     if str(data.get("file_format", "PARQUET")).upper() not in FILE_FORMATS:
         raise ServiceError("The file format must be PARQUET, CSV, JSON, AVRO or ORC.")
     if data.get("mode", "append") not in LOAD_MODES:
-        raise ServiceError("The copy mode must be append or overwrite.")
+        raise ServiceError("The copy mode must be append, overwrite, upsert or incremental.")
     try:
         h.save_raw(folder, new)
     except Exception as e:  # noqa: BLE001 - the warehouse's own check of project.yml
@@ -252,8 +252,12 @@ def _wrap(fn, *args):
 
 def saved_mapping(name: str) -> list[dict[str, Any]]:
     folder, raw, cfg = _load(name)
-    wheres = {t["source"]: t.get("where", "") for t in (raw.get("data") or {}).get("tables") or [] if isinstance(t, dict)}
-    return [{"copy": True, "source": r["source"], "target": r["target"] or cfg.map_table(r["source"]), "filter": wheres.get(r["source"], "")}
+    ts = [t for t in (raw.get("data") or {}).get("tables") or [] if isinstance(t, dict)]
+    wheres = {t["source"]: t.get("where", "") for t in ts}
+    keys = {t["source"]: ", ".join([t["key"]] if isinstance(t.get("key"), str) else t.get("key") or []) for t in ts}
+    sinces = {t["source"]: t.get("since", "") for t in ts}
+    return [{"copy": True, "source": r["source"], "target": r["target"] or cfg.map_table(r["source"]), "filter": wheres.get(r["source"], ""),
+             "key": keys.get(r["source"], ""), "since": sinces.get(r["source"], "")}
             for r in h.table_rows(raw)]
 
 
@@ -278,7 +282,7 @@ def map_info(name: str) -> dict[str, Any]:
 
 def set_load_mode(name: str, mode: str) -> dict[str, Any]:
     if mode not in LOAD_MODES:
-        raise ServiceError("The copy mode must be append or overwrite.")
+        raise ServiceError("The copy mode must be append, overwrite, upsert or incremental.")
     folder, raw, _ = _load(name)
     new = json.loads(json.dumps(raw))
     new["data"] = {**(new.get("data") or {}), "mode": mode}
@@ -346,9 +350,17 @@ def save_mapping(name: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     new = json.loads(json.dumps(raw))
     tables = h.rows_to_tables(picked, (raw.get("data") or {}).get("tables"))
     filters = {r["source"]: str(r.get("filter") or "").strip() for r in picked}
+    keys = {r["source"]: [k.strip() for k in str(r.get("key") or "").split(",") if k.strip()] for r in picked}
+    sinces = {r["source"]: str(r.get("since") or "").strip() for r in picked}
     for i, t in enumerate(tables):
         entry = dict(t) if isinstance(t, dict) else {"source": t}
         entry.pop("where", None)
+        entry.pop("key", None)
+        entry.pop("since", None)
+        if keys.get(entry["source"]):
+            entry["key"] = keys[entry["source"]]
+        if sinces.get(entry["source"]):
+            entry["since"] = sinces[entry["source"]]
         if filters.get(entry["source"]):
             entry["where"] = filters[entry["source"]]
         tables[i] = entry if len(entry) > 1 else entry["source"]
