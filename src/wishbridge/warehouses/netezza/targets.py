@@ -149,7 +149,26 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
             findings.append(Finding("target-generate", ERROR, 1, f"Statement {i} cannot be written as {write} SQL: {str(e).splitlines()[0]}"))
             pieces.append("-- FIXME (WishBridge): translate this statement by hand\n-- " + (original or item.sql(dialect=read)).replace("\n", "\n-- "))
     for kind, text in programs:
-        findings.append(Finding("target-program", ERROR, 1, f"A {kind} is program code, not a query: it was left as a comment. "
+        reason = ""
+        if kind in ("procedure", "function") and write == "snowflake":
+            from . import programs as _programs
+
+            def one(stmt: str) -> str:
+                node = sqlglot.parse_one(stmt, read=read)
+                if schema or write == "sqlite":
+                    _into_schema(node, schema)
+                return node.sql(dialect=write, pretty=True)
+            try:
+                converted, notes = _programs.convert(text, read, write, schema, one)
+                pieces.append(converted.rstrip())
+                findings.append(Finding("target-program-converted", WARNING, 1, f"The {kind} was converted to Snowflake Scripting by WishBridge: "
+                                        "read it and test it before you rely on it." + ("".join(" " + n + "." for n in notes))))
+                continue
+            except _programs.Unsupported as e:
+                reason = f" Not converted automatically: {e}."
+            except sqlglot.errors.SqlglotError as e:
+                reason = f" Not converted automatically: {str(e).splitlines()[0][:100]}."
+        findings.append(Finding("target-program", ERROR, 1, f"A {kind} is program code, not a query: it was left as a comment.{reason} "
                                 f"Rewrite it for {target_label} (stored procedure, function or task) by hand."))
         pieces.append(f"-- FIXME (WishBridge): rewrite this {kind} for {target_label} by hand\n" + "\n".join("-- " + l for l in text.splitlines()))
     return "\n\n".join(pieces).strip() + "\n", findings

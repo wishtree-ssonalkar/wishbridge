@@ -70,9 +70,32 @@ def test_deploy_run_and_copy_say_they_are_databricks_only(tmp_path):
 
 
 def test_a_procedure_is_not_guessed_at_it_is_left_for_a_person():
-    text, findings = translate("CREATE TABLE a (x INT);\nCREATE PROCEDURE dbo.p AS BEGIN DECLARE @x INT; SET @x = 1; END", "tsql", "snowflake", "Snowflake")
+    text, findings = translate("CREATE TABLE a (x INT);\nCREATE PROCEDURE dbo.p AS BEGIN BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH END", "tsql", "snowflake", "Snowflake")
     assert "CREATE TABLE" in text and "-- FIXME" in text and "-- CREATE PROCEDURE" in text
-    assert [f.rule for f in findings] == ["target-program"]
+    assert [f.rule for f in findings] == ["target-program"] and "TRY / CATCH" in findings[0].message
+
+
+def test_a_simple_procedure_and_function_are_converted_for_review():
+    src = """CREATE PROCEDURE dbo.usp_R @Days INT AS
+BEGIN
+    DECLARE @n INT = 0;
+    SET @n = (SELECT COUNT(*) FROM dbo.Orders WHERE Age > @Days);
+    IF @n > 0
+    BEGIN
+        UPDATE dbo.Orders SET Status = 'Old' WHERE Age > @Days;
+    END
+    ELSE
+        PRINT 'none';
+    EXEC dbo.usp_Other @Days;
+END;
+GO
+CREATE FUNCTION dbo.fn_Net(@T DECIMAL(12,2), @R DECIMAL(5,2)) RETURNS DECIMAL(12,2) AS BEGIN RETURN @T * (1 - @R / 100.0); END;"""
+    text, findings = translate(src, "fabric", "snowflake", "Snowflake", "MIG")
+    assert "CREATE OR REPLACE PROCEDURE MIG.usp_R(Days INT)" in text and "n INT DEFAULT 0;" in text
+    assert "n := (SELECT" in text and ":Days" in text and "IF (n > 0) THEN" in text and "CALL MIG.usp_Other(Days);" in text
+    assert "CREATE OR REPLACE FUNCTION MIG.fn_Net(T DECIMAL(12, 2), R DECIMAL(5, 2))" in text and "T * (1 - R / 100.0)" in text
+    assert [f.rule for f in findings] == ["target-program-converted"] * 2  # a review item, never "ready"
+    assert all(f.severity == "warning" for f in findings)
 
 
 INVENTORY_TABLE = {"schema": "dw", "table": "fact sales", "rows": 1200, "columns": [
