@@ -103,7 +103,7 @@ def test_preflight_and_tables(project):
 
 @pytest.mark.parametrize("target, expected", [
     ("snowflake", ["OrderId NUMBER(38,0)", "OrderedAt TIMESTAMP_NTZ", "Total FLOAT", "Status VARCHAR"]),
-    ("fabric", ["OrderId BIGINT", "OrderedAt DATETIME2(6)", "Status VARCHAR(8000)", "IF OBJECT_ID('dbo.Orders', 'U') IS NULL"]),
+    ("fabric", ["[OrderId] BIGINT", "[OrderedAt] DATETIME2(6)", "[Status] VARCHAR(8000)", "IF OBJECT_ID('dbo.Orders', 'U') IS NULL"]),
     ("bigquery", ["OrderId INT64", "OrderedAt DATETIME", "Total FLOAT64", "Status STRING"]),
     ("redshift", ["OrderId BIGINT", "OrderedAt TIMESTAMP", "Total DOUBLE PRECISION"]),
 ])

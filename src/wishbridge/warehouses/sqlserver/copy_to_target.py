@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterator
 from .config import ProjectConfig, TableMapping
 from contextlib import contextmanager
 
-from .target_connections import ConnectionProblem, Connector, connector_for, safe_name, source_connector_for
+from .target_connections import ConnectionProblem, Connector, col_name, connector_for, safe_name, source_connector_for
 from .state import save_step
 
 FILE_SUFFIXES = (".csv", ".parquet", ".tsv")
@@ -222,7 +222,7 @@ def render_type(target: str, logical: str) -> str:
 
 
 def create_sql(cfg: ProjectConfig, c: Connector, table: str, cols: list[tuple[str, str]]) -> str:
-    body = ",\n  ".join(f"{safe_name(n)} {render_type(cfg.target, t)}" for n, t in cols)
+    body = ",\n  ".join(f"{col_name(cfg.target, n)} {render_type(cfg.target, t)}" for n, t in cols)
     q = c.qualified(table)
     if cfg.target == "fabric":  # T-SQL has no CREATE TABLE IF NOT EXISTS
         return f"IF OBJECT_ID('{q}', 'U') IS NULL\nCREATE TABLE {q} (\n  {body}\n)"

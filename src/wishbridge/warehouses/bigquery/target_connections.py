@@ -57,6 +57,12 @@ class ConnectionProblem(Exception):
     """The connection could not be opened or a statement failed: the message is shown as it is."""
 
 
+def col_name(platform: str, name: str) -> str:
+    """A column name as written in SQL: in brackets on T-SQL platforms (LineNo, Order, Key... are reserved words there)."""
+    n = safe_name(name)
+    return f"[{n}]" if platform == "fabric" else n
+
+
 def safe_name(name: str) -> str:
     """A table or column name as every platform accepts it unquoted."""
     out = _SAFE.sub("_", str(name).strip())
@@ -202,7 +208,7 @@ class Connector:
             return 0
         self.connect()
         marks = ", ".join([self.placeholder] * len(columns))
-        sql = f"INSERT INTO {self.qualified(table)} ({', '.join(safe_name(c) for c in columns)}) VALUES ({marks})"
+        sql = f"INSERT INTO {self.qualified(table)} ({', '.join(col_name(self.key, c) for c in columns)}) VALUES ({marks})"
         try:
             cur = self._cursor()
             for i in range(0, len(rows), BATCH):
@@ -219,9 +225,10 @@ class Connector:
     def source_columns(self, table: str) -> list[tuple[str, str]]:
         """(column, logical type) of one table, from the platform's information schema."""
         schema = self.s.get("schema", "")
-        where = f"UPPER(table_schema) = UPPER('{schema}') AND " if schema else ""
-        rows = self.fetch("SELECT column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns "
-                          f"WHERE {where}UPPER(table_name) = UPPER('{safe_name(table)}') ORDER BY ordinal_position")
+        where = f"UPPER(TABLE_SCHEMA) = UPPER('{schema}') AND " if schema else ""
+        # upper case: a case-sensitive warehouse (Fabric) knows INFORMATION_SCHEMA.COLUMNS only by that name
+        rows = self.fetch("SELECT COLUMN_NAME, DATA_TYPE, NUMERIC_PRECISION, NUMERIC_SCALE FROM INFORMATION_SCHEMA.COLUMNS "
+                          f"WHERE {where}UPPER(TABLE_NAME) = UPPER('{safe_name(table)}') ORDER BY ORDINAL_POSITION")
         if not rows:
             raise ConnectionProblem(f"{self.label} has no table {schema + '.' if schema else ''}{table}.")
         return [(str(r[0]), logical_from_sql(r[1], r[2], r[3])) for r in rows]
@@ -229,7 +236,7 @@ class Connector:
     def read(self, table: str, columns: list[str]) -> Iterator[list[tuple]]:
         """The rows of a table in batches (a list of tuples each)."""
         self.connect()
-        cols = ", ".join(safe_name(c) for c in columns)
+        cols = ", ".join(col_name(self.key, c) for c in columns)
         try:
             cur = self.conn.cursor()
             cur.execute(f"SELECT {cols} FROM {self.qualified(table)}")
@@ -248,7 +255,7 @@ class Connector:
 
     def profile(self, table: str, numeric: list[str]) -> tuple[int, list[Any]]:
         """Row count and the sum of each numeric column, in one query."""
-        sums = "".join(f", SUM({safe_name(c)})" for c in numeric)
+        sums = "".join(f", SUM({col_name(self.key, c)})" for c in numeric)
         row = self.fetch(f"SELECT COUNT(*){sums} FROM {self.qualified(table)}")[0]
         return int(row[0]), list(row[1:])
 
@@ -335,6 +342,34 @@ class SnowflakeConnector(Connector):
 _credential: Any = None
 
 
+def _make_credential(browser_cls: Any) -> Any:
+    """The Microsoft sign-in. The sign-in is kept in the operating system's encrypted token store (and its non-secret
+    record in ~/.wishbridge), so the check, the copy and the comparison - separate runs - ask for it only once."""
+    from azure.identity import AuthenticationRecord, DeviceCodeCredential, TokenCachePersistenceOptions
+
+    record_file = Path.home() / ".wishbridge" / "fabric_auth.json"
+    opts: dict[str, Any] = {}
+    try:
+        opts["cache_persistence_options"] = TokenCachePersistenceOptions(name="wishbridge")
+        if record_file.is_file():
+            opts["authentication_record"] = AuthenticationRecord.deserialize(record_file.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - no secure store here: sign in every run
+        opts = {}
+    code_file = os.environ.get("WISHBRIDGE_SIGNIN_CODE_FILE")  # set when no browser window can open: the code is written here
+    if code_file:
+        cred = DeviceCodeCredential(prompt_callback=lambda url, code, exp: Path(code_file).write_text(f"{url} {code}", encoding="utf-8"), **opts)
+    else:
+        cred = browser_cls(**opts)
+    if "cache_persistence_options" in opts and "authentication_record" not in opts:
+        try:
+            record = cred.authenticate(scopes=["https://database.windows.net/.default"])
+            record_file.parent.mkdir(parents=True, exist_ok=True)
+            record_file.write_text(record.serialize(), encoding="utf-8")
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"The Microsoft sign-in did not finish: {str(e).splitlines()[0][:200]}") from None
+    return cred
+
+
 def _fabric_token() -> bytes:
     """Sign in with Microsoft once (a browser window opens on this computer) and return the token in the form the ODBC driver wants."""
     global _credential
@@ -346,7 +381,7 @@ def _fabric_token() -> bytes:
         raise ConnectionProblem("The Microsoft sign-in needs the 'azure-identity' package (pip install azure-identity), "
                                 "or choose the service principal sign-in.") from None
     if _credential is None:
-        _credential = InteractiveBrowserCredential()
+        _credential = _make_credential(InteractiveBrowserCredential)
     try:
         token = _credential.get_token("https://database.windows.net/.default").token.encode("utf-16-le")
     except Exception as e:  # noqa: BLE001
@@ -374,10 +409,23 @@ class FabricConnector(Connector):
         except ConnectionProblem:
             raise
 
-    def _cursor(self) -> Any:
-        cur = self.conn.cursor()
-        cur.fast_executemany = True  # one round trip per batch instead of one per row
-        return cur
+    def insert(self, table: str, columns: list[str], rows: list[tuple]) -> int:
+        """Fabric stores every INSERT as its own small file: send many rows per statement (up to 1000 rows, 2000 parameters)."""
+        if not rows:
+            return 0
+        self.connect()
+        per = max(1, min(1000, 2000 // max(1, len(columns))))
+        one = "(" + ", ".join(["?"] * len(columns)) + ")"
+        head = f"INSERT INTO {self.qualified(table)} ({', '.join(col_name(self.key, c) for c in columns)}) VALUES "
+        try:
+            cur = self.conn.cursor()
+            for i in range(0, len(rows), per):
+                chunk = rows[i:i + per]
+                cur.execute(head + ", ".join([one] * len(chunk)), [v for r in chunk for v in r])
+            self.conn.commit()
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionProblem(f"{self.label}: {str(e).splitlines()[0][:300]}") from None
+        return len(rows)
 
     def ensure_schema(self) -> None:
         schema = self.s.get("schema", "")
@@ -385,7 +433,7 @@ class FabricConnector(Connector):
             self.execute(f"IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{schema}') EXEC('CREATE SCHEMA {schema}')")
 
     def list_tables(self) -> list[str]:
-        rows = self.fetch(f"SELECT table_name FROM information_schema.tables WHERE table_schema = '{self.s.get('schema', 'dbo')}' ORDER BY 1")
+        rows = self.fetch(f"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{self.s.get('schema', 'dbo')}' ORDER BY 1")
         return [r[0] for r in rows]
 
     def drop(self, table: str) -> None:
