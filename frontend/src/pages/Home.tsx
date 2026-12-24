@@ -16,7 +16,7 @@ export function Home({ me }: { me: Me | null }) {
     <>
       <p className="eyebrow">Wishtree</p>
       <h1 style={{ fontSize: 32 }}>WishBridge</h1>
-      <Help>Move a data warehouse and the ETL that loads it to a new platform: assess, convert, deploy, copy the data and prove it matches. Databricks is fully supported; Snowflake, Microsoft Fabric, BigQuery and Redshift are in preview. Choose where you are.</Help>
+      <Help>Move a data warehouse and the ETL that loads it to a new platform: assess, convert, deploy, copy the data and prove it matches. Databricks and Snowflake are fully supported; Microsoft Fabric, BigQuery and Redshift as targets are in preview. Choose where you are.</Help>
       <div className="tiles">
         {PHASES.filter((p) => has(p.key)).map((p, i) => (
           <a key={p.key} className="tile" href={`/app/#/migrate/${p.key}`}>

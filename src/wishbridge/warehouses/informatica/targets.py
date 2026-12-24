@@ -32,8 +32,8 @@ TARGETS: dict[str, Target] = {t.key: t for t in (
     Target("databricks", "Databricks", "databricks", "supported", "Convert, deploy, run, copy the data and compare: all steps."),
     Target("local", "Practice target: a file on this computer (no account)", "sqlite", "test",
            "A practice target: the copy and the comparison run into a small file on this computer, so you can try everything with the sample data. No account needed; nothing leaves the computer."),
-    Target("snowflake", "Snowflake", "snowflake", "preview",
-           "Preview: Convert translates the SQL code to Snowflake SQL. Creating tables, copying data and comparing need the connection (Settings, Connection)."),
+    Target("snowflake", "Snowflake", "snowflake", "supported",
+           "Convert (SQL, procedures, functions, pipelines as suspended tasks, notebooks' Spark SQL), deploy, copy the data (append, overwrite, upsert, incremental) and compare, through the connection in Settings."),
     Target("bigquery", "Google BigQuery", "bigquery", "preview",
            "Preview: Convert translates the SQL code to BigQuery SQL. Creating tables, copying data and scheduling come next."),
     Target("fabric", "Microsoft Fabric", "fabric", "preview",
@@ -268,8 +268,13 @@ def _verify(cfg: ProjectConfig, conn: Any, schema: str) -> dict[str, Any] | None
     results: list[dict[str, Any]] = []
 
     def names(show: str, cols: str) -> list[tuple]:
-        conn.execute(show)
-        return conn.fetch(f'SELECT {cols} FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))')
+        """The columns of a SHOW command by their names (the order of its columns differs between commands and versions)."""
+        want = [c.strip().strip('"').lower() for c in cols.split(",")]
+        conn.connect()
+        cur = conn.conn.cursor()
+        cur.execute(show)
+        have = [d[0].lower() for d in cur.description]
+        return [tuple(r[have.index(w)] for w in want) for r in cur.fetchall()]
 
     try:
         tables = names(f"SHOW TABLES IN SCHEMA {schema}", '"name"')
@@ -445,7 +450,7 @@ def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any
             dest.write_text(text, encoding="utf-8")
             entry["final"] = str(dest)
             entry["converted"] = str(dest)
-            findings.append(Finding("target-preview", INFO, 1, f"Translated to {target.label} SQL by WishBridge ({target.status}): read it before you rely on it."))
+            findings.append(Finding("target-preview", INFO, 1, f"Translated to {target.label} SQL by WishBridge" + (" (preview)" if target.status == "preview" else "") + ": files marked for review need a look before you rely on them."))
         else:
             findings = [Finding("target-etl", ERROR, 1, f"This {cfg.source.label} file (an ETL job or package) is not converted for {target.label} yet. "
                                 "Rebuild it as a task or stored procedure by hand, or choose Databricks as the target.")]

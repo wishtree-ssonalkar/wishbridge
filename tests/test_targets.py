@@ -201,12 +201,16 @@ def test_the_check_after_a_snowflake_deploy_flags_a_task_that_is_not_suspended(t
 
     from wishbridge.warehouses.ssis.targets import _verify
 
+    class Cur:
+        def execute(self, sql):
+            self.description = [("created_on",), ("name",)] + ([("x",)] * 9 + [("state",)] if "TASKS" in sql else [])
+            self.rows = ([("t", "ORDERS")] if "TABLES" in sql else [("t", "CLOSE_OLD")] if "PROCEDURES" in sql else [] if "FUNCTIONS" in sql
+                         else [("t", "PL_START") + ("",) * 9 + ("suspended",), ("t", "PL_STEP") + ("",) * 9 + ("started",)])
+        def fetchall(self): return self.rows
+
     class Conn:
-        def execute(self, sql): self.last = sql
-        def fetch(self, sql):
-            q = self.last
-            return ([("ORDERS",)] if "TABLES" in q else [("CLOSE_OLD",)] if "PROCEDURES" in q else [] if "FUNCTIONS" in q
-                    else [("PL_START", "suspended"), ("PL_STEP", "started")])
+        def __init__(self): self.conn = SimpleNamespace(cursor=lambda: Cur())
+        def connect(self): pass
 
     out = _verify(SimpleNamespace(target="snowflake"), Conn(), "MIGRATION")
     notes = [r.get("note") for r in out["results"]]
