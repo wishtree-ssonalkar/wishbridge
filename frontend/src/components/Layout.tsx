@@ -1,4 +1,4 @@
-import { ReactNode, useLayoutEffect, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { Me, suite } from "../api/client";
 
 // The name and logo of the product: change them here to re-brand the app.
@@ -15,6 +15,15 @@ applyTheme(localStorage.getItem("theme") || "auto");
 export function Layout({ me, children, here = "" }: { me: Me | null; children: ReactNode; here?: string }) {
   const has = (m: string) => !me || me.modules.includes(m);
   const [menu, setMenu] = useState(false);
+  // The menu closes by itself when a page is chosen (the page changes only the address after #, so nothing else would close it) or on Esc.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(false);
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("hashchange", close);
+    window.addEventListener("keydown", esc);
+    return () => { window.removeEventListener("hashchange", close); window.removeEventListener("keydown", esc); };
+  }, [menu]);
   const [theme, setTheme] = useState(localStorage.getItem("theme") || "auto");
   const pick = (t: string) => { localStorage.setItem("theme", t); setTheme(t); applyTheme(t); };
   useLayoutEffect(() => {
@@ -44,7 +53,7 @@ export function Layout({ me, children, here = "" }: { me: Me | null; children: R
           {menu && (
             <>
               <div className="sc-menu-back" onClick={() => setMenu(false)} />
-              <div className="sc-menu" role="menu">
+              <div className="sc-menu" role="menu" onClick={() => setMenu(false)}>
                 <div className="sc-menu-title">Menu</div>
                 {nav.filter((n) => n[3]).map(([k, label, href]) => <a key={k} href={href} role="menuitem" className={here === k ? "on" : ""}>{label}</a>)}
                 <hr />
