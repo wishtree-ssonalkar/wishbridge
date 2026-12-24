@@ -208,7 +208,7 @@ def _schedules(cfg: ProjectConfig) -> dict[str, Any]:
     return {str(k): v for k, v in (raw.get("pipeline_schedules") or {}).items()}
 
 
-def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target):
+def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target, notebooks=None):
     """A Fabric pipeline file -> Snowflake tasks. None when the JSON file is not a pipeline."""
     from . import pipelines
 
@@ -223,7 +223,8 @@ def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target):
     conn = dict(getattr(cfg, "target_connection", None) or {})
     text, findings, lines = pipelines.to_snowflake(
         p, read=read, schedule=_schedules(cfg).get(p.name) or _schedules(cfg).get(rel.name), schema=conn.get("schema", ""),
-        warehouse=conn.get("warehouse", ""), translate=lambda sql: translate(sql, read, target.dialect, target.label, conn.get("schema", "")))
+        warehouse=conn.get("warehouse", ""), translate=lambda sql: translate(sql, read, target.dialect, target.label, conn.get("schema", "")),
+        notebooks=notebooks)
     entry["converter"] = "WishBridge pipeline reader to Snowflake tasks"
     entry["steps"] = lines
     if text:
@@ -257,6 +258,39 @@ def split_script(text: str) -> list[str]:
 def _kind(stmt: str) -> str:
     w = stmt.lstrip().split(None, 1)[0].upper() if stmt.strip() else ""
     return "ddl" if w in ("CREATE", "ALTER", "DROP", "USE", "COMMENT", "GRANT") else "dml"
+
+
+def _verify(cfg: ProjectConfig, conn: Any, schema: str) -> dict[str, Any] | None:
+    """Look in the target after the deploy: what is there, and that every pipeline task is suspended (nothing runs by itself).
+    Snowflake only (it has the tasks); a failed look is a note, not a failed deploy."""
+    if cfg.target != "snowflake" or not schema:
+        return None
+    results: list[dict[str, Any]] = []
+
+    def names(show: str, cols: str) -> list[tuple]:
+        conn.execute(show)
+        return conn.fetch(f'SELECT {cols} FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))')
+
+    try:
+        tables = names(f"SHOW TABLES IN SCHEMA {schema}", '"name"')
+        procs = names(f"SHOW PROCEDURES IN SCHEMA {schema}", '"name"')
+        funcs = names(f"SHOW USER FUNCTIONS IN SCHEMA {schema}", '"name"')
+        tasks = names(f"SHOW TASKS IN SCHEMA {schema}", '"name", "state"')
+    except Exception as e:  # noqa: BLE001
+        return {"file": "Check in Snowflake", "statements": 1, "passed": 0, "ok": False,
+                "results": [{"n": 1, "kind": "check", "action": "verify", "ok": False, "error": " ".join(str(e).split())[:250]}]}
+    n = 0
+    for label, rows in (("table", tables), ("procedure", procs), ("function", funcs)):
+        for r in rows:
+            n += 1
+            results.append({"n": n, "kind": "check", "action": "verify", "ok": True, "note": f"{label} {r[0]} exists"})
+    for name, state in tasks:
+        n += 1
+        ok = str(state).lower() == "suspended"
+        results.append({"n": n, "kind": "check", "action": "verify", "ok": ok, "note": f"task {name}: {state}",
+                        **({} if ok else {"error": f"task {name} is {state}: it will run by itself"})})
+    passed = sum(r["ok"] for r in results)
+    return {"file": "Check in Snowflake", "statements": len(results), "passed": passed, "ok": passed == len(results), "results": results}
 
 
 def run_deploy_target(cfg: ProjectConfig, execute_dml: bool = False, recreate: bool = False) -> dict[str, Any]:
@@ -308,6 +342,9 @@ def run_deploy_target(cfg: ProjectConfig, execute_dml: bool = False, recreate: b
                         results.append({"n": i, "kind": kind, "action": "execute", "ok": False, "error": msg, "statement": stmt[:300]})
             passed = sum(r["ok"] for r in results)
             files.append({"file": f["file"], "statements": len(results), "passed": passed, "ok": passed == len(results), "results": results})
+        check = _verify(cfg, conn, schema)
+        if check:
+            files.append(check)
     finally:
         conn.close()
     summary = {"target": schema or cfg.target, "warehouse_id": "", "files": len(files), "files_ok": sum(f["ok"] for f in files),
@@ -318,6 +355,56 @@ def run_deploy_target(cfg: ProjectConfig, execute_dml: bool = False, recreate: b
     return result
 
 
+_PYSPARK = re.compile(r"^\s*(import pyspark|from pyspark|%%pyspark)|\bspark\s*\.\s*(sql|read|table|createDataFrame)\b|\.saveAsTable\(|\bdf\s*=\s*spark|^\s*(def |import |from \w+ import )", re.M)
+_SPARKSQL = re.compile(r"\bUSING\s+(DELTA|PARQUET|CSV|ORC)\b|\bLATERAL\s+VIEW\b|\bTBLPROPERTIES\b|\bPARTITIONED\s+BY\s*\(|^\s*(OPTIMIZE|VACUUM)\s|\bspark_catalog\b|\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+\w+\.\w+\s*\([^)]*\)\s*USING", re.I | re.M)
+
+
+def detect_language(text: str, expected: str) -> str:
+    """What a .sql file really holds when it is not the expected SQL: "pyspark" (Python code), "sparksql" (Spark SQL, as in a
+    Lakehouse notebook cell saved as .sql), or "" (looks right). Only Fabric/Synapse code is checked: both run Spark next to T-SQL."""
+    if expected not in ("fabric", "tsql", "synapse"):
+        return ""
+    if _PYSPARK.search(text):
+        return "pyspark"
+    if _SPARKSQL.search(text):
+        return "sparksql"
+    return ""
+
+
+def _convert_notebooks(cfg: ProjectConfig, target, final_dir: Path) -> dict[str, Any]:
+    """Convert the Fabric notebooks first (a pipeline step may run one): {procedures: name -> procedure, files, findings}."""
+    from . import notebooks as nb
+
+    out: dict[str, Any] = {"procedures": {}, "files": {}, "findings": {}}
+    if cfg.source.key != "fabric":
+        return out
+    schema = _schema_of(cfg)
+    for rel in source_files(cfg):
+        if rel.suffix.lower() not in nb.NOTEBOOK_SUFFIXES:
+            continue
+        key = rel.as_posix()
+        if cfg.target != "snowflake":
+            out["findings"][key] = [Finding("target-notebook", ERROR, 1, f"Notebooks are converted to Snowflake procedures for now; for {target.label} rewrite it by hand.")]
+            continue
+        try:
+            text, proc, notes = nb.convert(read_source(cfg.input_dir / rel), rel.stem, rel.suffix.lower(), schema,
+                                           lambda sql: translate(sql, "spark", target.dialect, target.label, schema))
+        except nb.Unsupported as e:
+            out["findings"][key] = [Finding("target-notebook", ERROR, 1, f"This notebook was not converted: {e}.")]
+            continue
+        except Exception as e:  # noqa: BLE001 - a notebook that cannot be read is a finding, not a crash
+            out["findings"][key] = [Finding("target-notebook", ERROR, 1, f"This notebook was not converted: {str(e).splitlines()[0][:200]}.")]
+            continue
+        dest = final_dir / "notebooks" / f"{rel.stem}.sql"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        out["files"][key] = str(dest)
+        out["procedures"][re.sub(r"[^a-z0-9]", "", rel.stem.lower())] = proc
+        out["findings"][key] = [Finding("target-notebook-converted", WARNING, 1, "Only the Spark SQL of the notebook was converted, into the procedure "
+                                        f"{proc}: read it before you run it.")] + [Finding("target-notebook-note", WARNING, 1, n) for n in notes]
+    return out
+
+
 def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any]:
     """Convert step for a target other than Databricks: translate the SQL files, list everything else for manual work."""
     target = TARGETS[cfg.target]
@@ -326,16 +413,33 @@ def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any
     if final_dir.exists():
         shutil.rmtree(final_dir)
     files: list[dict[str, Any]] = []
+    notebooks = _convert_notebooks(cfg, target, final_dir)
     for rel in source_files(cfg):
         src = cfg.input_dir / rel
         entry: dict[str, Any] = {"file": rel.as_posix(), "kind": "sql", "converter": f"sqlglot to {target.label}", "input": str(src),
                                  "converted": "", "final": "", "manual_override": False, "fixed": 0}
-        if rel.suffix.lower() == ".json":
-            findings = _convert_pipeline(cfg, rel, src, entry, final_dir, read or "tsql", target)
+        if rel.suffix.lower() in (".ipynb", ".py") and cfg.source.key == "fabric":
+            findings = notebooks["findings"].get(rel.as_posix(), [])
+            entry["kind"] = "notebook"
+            entry["converter"] = "WishBridge notebook reader (Spark SQL to Snowflake)"
+            if rel.as_posix() in notebooks["files"]:
+                entry["final"] = entry["converted"] = notebooks["files"][rel.as_posix()]
+        elif rel.suffix.lower() == ".json":
+            findings = _convert_pipeline(cfg, rel, src, entry, final_dir, read or "tsql", target, notebooks["procedures"])
             if findings is None:  # some other JSON file: not part of the code
                 continue
         elif rel.suffix.lower() in SQL_SUFFIXES and read:
-            text, findings = translate(read_source(src), read, target.dialect, target.label, _schema_of(cfg))
+            raw_text = read_source(src)
+            lang = detect_language(raw_text, read)
+            if lang == "pyspark":
+                text = "-- FIXME (WishBridge): this is Python (PySpark), not SQL\n" + "\n".join("-- " + l for l in raw_text.splitlines()) + "\n"
+                findings = [Finding("target-language", ERROR, 1, "This .sql file holds Python (PySpark) code, not T-SQL: it was not converted. "
+                                    "If it is a notebook, export it as .ipynb or .py so its Spark SQL can be converted, or rewrite it by hand.")]
+            elif lang == "sparksql":
+                text, findings = translate(raw_text, "spark", target.dialect, target.label, _schema_of(cfg))
+                findings.append(Finding("target-language", WARNING, 1, "This file holds Spark SQL (USING DELTA, PARTITIONED BY, ...), not T-SQL: it was read as Spark SQL. Check it."))
+            else:
+                text, findings = translate(raw_text, read, target.dialect, target.label, _schema_of(cfg))
             dest = final_dir / rel.with_suffix(".sql")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")

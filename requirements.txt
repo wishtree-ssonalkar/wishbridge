@@ -10,3 +10,5 @@ fastapi>=0.110
 uvicorn>=0.29
 python-multipart>=0.0.9
 sqlglot>=25  # translates the SQL for the other target platforms (Snowflake, Fabric, BigQuery, Redshift)
+snowflake-connector-python>=3.12  # deploy and copy to Snowflake from the hosted app
+mssql-python>=1.0  # read from Microsoft Fabric without a separate ODBC driver (service principal sign-in)

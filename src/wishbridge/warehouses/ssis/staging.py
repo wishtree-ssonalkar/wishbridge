@@ -46,7 +46,8 @@ def candidate_files(cfg: ProjectConfig) -> list[Path]:
     extra: frozenset = frozenset()
     if cfg.source.key == "fabric" and getattr(cfg, "target", "databricks") != "databricks":
         allowed = allowed | {".json"}  # Fabric pipelines are read for the other targets
-        extra = frozenset({".json"})
+        allowed = allowed | {".ipynb", ".py"}  # Fabric notebooks: their Spark SQL is converted
+        extra = frozenset({".json", ".ipynb", ".py"})
     if not cfg.input_dir.exists():
         return []
     return sorted(p.relative_to(cfg.input_dir) for p in _walk(cfg.input_dir, extra) if p.suffix.lower() in allowed)

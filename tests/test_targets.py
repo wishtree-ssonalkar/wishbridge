@@ -138,3 +138,91 @@ def test_a_comment_after_the_semicolon_does_not_glue_statements_together():
 
     text = ("CREATE TASK a AS\n  SELECT 1;  -- starts it\n\n-- Step: two\nCREATE TASK b AS\n  SELECT 2;  -- wait step\n")
     assert len(split_script(text)) == 2
+
+
+NOTEBOOK = {"cells": [
+    {"cell_type": "code", "source": ["from pyspark.sql import functions as F\n", "spark.sql(\"\"\"UPDATE dbo.Orders SET Status = 'Closed' WHERE Status = 'Shipped'\"\"\")\n", "df = spark.read.table('x')\n"]},
+    {"cell_type": "code", "source": ["%%sql\n", "INSERT INTO dbo.OrdersDaily SELECT OrderId FROM dbo.Orders LIMIT 5"]},
+]}
+COPY_PIPELINE = {"properties": {"activities": [
+    {"name": "Copy orders", "type": "Copy", "typeProperties": {
+        "source": {"type": "DataWarehouseSource", "sqlReaderQuery": "SELECT TOP 10 OrderId FROM dbo.Orders"},
+        "sink": {"type": "DataWarehouseSink", "datasetSettings": {"typeProperties": {"schema": "dbo", "table": "OrdersCopy"}}}}},
+    {"name": "Load file", "type": "Copy", "dependsOn": [{"activity": "Copy orders", "dependencyConditions": ["Succeeded"]}], "typeProperties": {
+        "source": {"type": "DelimitedTextSource", "datasetSettings": {"type": "DelimitedText", "typeProperties": {"location": {"container": "c", "folderPath": "in", "fileName": "o.csv"}}}},
+        "sink": {"type": "DataWarehouseSink", "datasetSettings": {"typeProperties": {"schema": "dbo", "table": "Staging"}}}}},
+    {"name": "Run notebook", "type": "TridentNotebook", "dependsOn": [{"activity": "Load file", "dependencyConditions": ["Succeeded"]}], "typeProperties": {"notebookId": "x"}},
+    {"name": "Flow", "type": "RefreshDataflow", "dependsOn": [{"activity": "Run notebook", "dependencyConditions": ["Succeeded"]}], "typeProperties": {}},
+]}}
+
+
+def test_a_notebook_becomes_a_procedure_and_a_pipeline_step_calls_it(tmp_path):
+    import json
+
+    project(tmp_path, files={"nb/close_orders.ipynb": json.dumps(NOTEBOOK), "pipelines/p.json": json.dumps(COPY_PIPELINE)})
+    (tmp_path / "project.yml").write_text(f"source: fabric\ntarget: snowflake\ninput: '{(tmp_path / 'code').as_posix()}'\n"
+                                          "target_connection: {account: a, user: u, warehouse: WH, database: DB, schema: MIGRATION}\n", encoding="utf-8")
+    from wishbridge.warehouses.fabric.config import load_config as load_fabric
+    from wishbridge.warehouses.fabric.targets import run_convert as convert
+
+    cfg = load_fabric(tmp_path / "project.yml")
+    res = convert(cfg)
+    by = {f["file"]: f for f in res["files"]}
+    nb = Path(by["nb/close_orders.ipynb"]["final"]).read_text(encoding="utf-8")
+    assert "CREATE OR REPLACE PROCEDURE MIGRATION.CLOSE_ORDERS()" in nb and "UPDATE MIGRATION.Orders" in nb and "INSERT INTO MIGRATION.OrdersDaily" in nb
+    assert "spark.read.table" in nb  # the Python that was left out is listed, not dropped silently
+    assert by["nb/close_orders.ipynb"]["status"] == "review"
+    pipe = Path(by["pipelines/p.json"]["final"]).read_text(encoding="utf-8")
+    assert "INSERT INTO MIGRATION.OrdersCopy" in pipe and "FROM @MIGRATION.P_STAGE/in/o.csv" in pipe and "CALL MIGRATION.CLOSE_ORDERS();" in pipe
+    results = {s["step"]: s["result"] for s in by["pipelines/p.json"]["steps"]}
+    assert results == {"Copy orders": "needs review", "Load file": "needs review", "Run notebook": "needs review", "Flow": "manual"}
+
+
+def test_a_notebook_without_sql_is_not_guessed_at(tmp_path):
+    import json
+
+    from wishbridge.warehouses.ssis import notebooks
+
+    with pytest.raises(notebooks.Unsupported):
+        notebooks.convert(json.dumps({"cells": [{"cell_type": "code", "source": ["df = spark.read.table('x')"]}]}), "n", ".ipynb", "S", lambda s: (s, []))
+
+
+def test_spark_code_saved_as_sql_is_noticed(tmp_path):
+    from wishbridge.warehouses.ssis.targets import detect_language
+
+    assert detect_language("df = spark.read.table('x')\ndf.write.saveAsTable('y')", "fabric") == "pyspark"
+    assert detect_language("CREATE TABLE s.t (a INT) USING DELTA PARTITIONED BY (a);", "fabric") == "sparksql"
+    assert detect_language("SELECT TOP 5 * FROM dbo.Orders;", "fabric") == ""
+    assert detect_language("df = spark.read.table('x')", "oracle") == ""  # only the Spark-capable sources are checked
+
+
+def test_the_check_after_a_snowflake_deploy_flags_a_task_that_is_not_suspended(tmp_path):
+    from types import SimpleNamespace
+
+    from wishbridge.warehouses.ssis.targets import _verify
+
+    class Conn:
+        def execute(self, sql): self.last = sql
+        def fetch(self, sql):
+            q = self.last
+            return ([("ORDERS",)] if "TABLES" in q else [("CLOSE_OLD",)] if "PROCEDURES" in q else [] if "FUNCTIONS" in q
+                    else [("PL_START", "suspended"), ("PL_STEP", "started")])
+
+    out = _verify(SimpleNamespace(target="snowflake"), Conn(), "MIGRATION")
+    notes = [r.get("note") for r in out["results"]]
+    assert "table ORDERS exists" in notes and "procedure CLOSE_OLD exists" in notes and "task PL_START: suspended" in notes
+    assert out["ok"] is False and out["passed"] == 3 and out["statements"] == 4  # one task would run by itself
+    assert _verify(SimpleNamespace(target="fabric"), Conn(), "dbo") is None
+
+
+def test_a_real_fabric_export_with_a_script_a_procedure_call_and_a_copy_converts():
+    """tests/data/fabric_real_steps_export.json: made in Fabric with the Items API, then read back with Get item definition."""
+    from pathlib import Path
+    from wishbridge.warehouses.ssis import pipelines
+
+    p = pipelines.parse((Path(__file__).parent / "data" / "fabric_real_steps_export.json").read_text(encoding="utf-8"), "pl_real_steps")
+    assert [(s.name, s.kind) for s in p.steps] == [("Run script", "sql"), ("Call procedure", "call"), ("Copy orders", "copy")]
+    sql, findings, lines = pipelines.to_snowflake(p, read="fabric", schedule={"cron": "0 4 * * *", "timezone": "UTC"}, schema="MIGRATION", warehouse="WH",
+                                                  translate=lambda s: (s, []))
+    assert "CALL MIGRATION.usp_CloseOldOrders(30);" in sql and "INSERT INTO MIGRATION.OrdersDaily" in sql and "UPDATE" not in sql.split("Copy orders")[1]
+    assert [l["result"] for l in lines] == ["converted", "needs review", "needs review"]

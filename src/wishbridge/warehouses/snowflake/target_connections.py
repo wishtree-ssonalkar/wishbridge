@@ -392,22 +392,40 @@ def _fabric_token() -> bytes:
 class FabricConnector(Connector):
     key, label, placeholder, pip = "fabric", "Microsoft Fabric", "?", "pyodbc (and the 'ODBC Driver 18 for SQL Server')"
 
-    def _open(self) -> Any:
-        import pyodbc
+    @staticmethod
+    def _driver() -> tuple[Any, bool]:
+        """(the module, whether it needs the Driver= part): pyodbc with the Microsoft ODBC driver 18 where that is installed (a
+        Windows or Linux computer set up for it), else mssql-python, which brings its own driver (the hosted app)."""
+        try:
+            import pyodbc
 
+            if "ODBC Driver 18 for SQL Server" in pyodbc.drivers():
+                return pyodbc, True
+        except ImportError:
+            pass
+        try:
+            import mssql_python
+
+            return mssql_python, False
+        except ImportError:
+            raise ConnectionProblem("Microsoft Fabric needs the 'ODBC Driver 18 for SQL Server' with pyodbc, or the 'mssql-python' package "
+                                    "(pip install mssql-python), which needs no separate driver.") from None
+
+    def _open(self) -> Any:
+        mod, odbc = self._driver()
         server = self.s["server"]
         auth = self.s.get("authentication", "interactive")
-        parts = [f"Driver={{ODBC Driver 18 for SQL Server}}", f"Server={server},1433", f"Database={self.s['database']}", "Encrypt=yes"]
+        parts = ([f"Driver={{ODBC Driver 18 for SQL Server}}"] if odbc else []) + [f"Server={server},1433", f"Database={self.s['database']}", "Encrypt=yes"]
         if auth == "service-principal":
             if not self.s.get("user") or not self.secret:
                 raise ConnectionProblem("A service principal needs the client id (Settings) and the client secret (asked for each run).")
             parts += ["Authentication=ActiveDirectoryServicePrincipal", f"UID={self.s['user']}", f"PWD={self.secret}"]
-            return pyodbc.connect(";".join(parts), autocommit=False)
+            return mod.connect(";".join(parts), autocommit=False)
+        if os.environ.get("DATABRICKS_APP_NAME") or os.environ.get("DATABRICKS_APP_PORT"):
+            raise ConnectionProblem("The hosted app cannot open a Microsoft sign-in window. In Settings choose the sign-in 'Service principal' "
+                                    "(a client id and secret from Microsoft Entra that may read the Fabric workspace), or run WishBridge on your computer.")
         # a Microsoft sign-in in the browser on this computer; the token is handed to the driver
-        try:
-            return pyodbc.connect(";".join(parts), autocommit=False, attrs_before={1256: _fabric_token()})
-        except ConnectionProblem:
-            raise
+        return mod.connect(";".join(parts), autocommit=False, attrs_before={1256: _fabric_token()})
 
     def insert(self, table: str, columns: list[str], rows: list[tuple]) -> int:
         """Fabric stores every INSERT as its own small file: send many rows per statement (up to 1000 rows, 2000 parameters)."""

@@ -1,0 +1,144 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "Run script",
+        "type": "Script",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "scripts": [
+            {
+              "type": "NonQuery",
+              "text": "UPDATE dbo.Orders SET Status = 'Closed' WHERE Status = 'Shipped'"
+            }
+          ],
+          "scriptBlockExecutionTimeout": "02:00:00"
+        },
+        "linkedService": {
+          "name": "wishbridge_sample",
+          "properties": {
+            "type": "DataWarehouse",
+            "typeProperties": {
+              "endpoint": "wz477xqbhmcepdcbmfa3tgdanm-dkuhvtshg3cehiz2q4hhz5nrg4.datawarehouse.fabric.microsoft.com",
+              "artifactId": "74e4b13e-713a-427f-ae44-d05fad33aa92",
+              "workspaceId": "ce7aa81a-3647-43c4-a33a-870e7cf5b137"
+            }
+          }
+        }
+      },
+      {
+        "name": "Call procedure",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "Run script",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_CloseOldOrders]",
+          "storedProcedureParameters": {
+            "DaysOld": {
+              "value": "30",
+              "type": "Int32"
+            }
+          }
+        },
+        "linkedService": {
+          "name": "wishbridge_sample",
+          "properties": {
+            "type": "DataWarehouse",
+            "typeProperties": {
+              "endpoint": "wz477xqbhmcepdcbmfa3tgdanm-dkuhvtshg3cehiz2q4hhz5nrg4.datawarehouse.fabric.microsoft.com",
+              "artifactId": "74e4b13e-713a-427f-ae44-d05fad33aa92",
+              "workspaceId": "ce7aa81a-3647-43c4-a33a-870e7cf5b137"
+            }
+          }
+        }
+      },
+      {
+        "name": "Copy orders",
+        "type": "Copy",
+        "dependsOn": [
+          {
+            "activity": "Call procedure",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0
+        },
+        "typeProperties": {
+          "source": {
+            "type": "DataWarehouseSource",
+            "sqlReaderQuery": "SELECT OrderId, CustomerId, OrderedAt, Total FROM dbo.Orders WHERE OrderedAt > '2026-01-01'",
+            "queryTimeout": "02:00:00",
+            "partitionOption": "None",
+            "datasetSettings": {
+              "type": "DataWarehouseTable",
+              "typeProperties": {
+                "schema": "dbo",
+                "table": "Orders"
+              },
+              "schema": [],
+              "linkedService": {
+                "name": "wishbridge_sample",
+                "properties": {
+                  "type": "DataWarehouse",
+                  "typeProperties": {
+                    "endpoint": "wz477xqbhmcepdcbmfa3tgdanm-dkuhvtshg3cehiz2q4hhz5nrg4.datawarehouse.fabric.microsoft.com",
+                    "artifactId": "74e4b13e-713a-427f-ae44-d05fad33aa92",
+                    "workspaceId": "ce7aa81a-3647-43c4-a33a-870e7cf5b137"
+                  }
+                }
+              },
+              "annotations": []
+            }
+          },
+          "sink": {
+            "type": "DataWarehouseSink",
+            "allowCopyCommand": true,
+            "datasetSettings": {
+              "type": "DataWarehouseTable",
+              "typeProperties": {
+                "schema": "dbo",
+                "table": "OrdersDaily"
+              },
+              "schema": [],
+              "linkedService": {
+                "name": "wishbridge_sample",
+                "properties": {
+                  "type": "DataWarehouse",
+                  "typeProperties": {
+                    "endpoint": "wz477xqbhmcepdcbmfa3tgdanm-dkuhvtshg3cehiz2q4hhz5nrg4.datawarehouse.fabric.microsoft.com",
+                    "artifactId": "74e4b13e-713a-427f-ae44-d05fad33aa92",
+                    "workspaceId": "ce7aa81a-3647-43c4-a33a-870e7cf5b137"
+                  }
+                }
+              },
+              "annotations": []
+            }
+          },
+          "enableStaging": true,
+          "translator": {
+            "type": "TabularTranslator",
+            "typeConversion": true
+          }
+        }
+      }
+    ]
+  }
+}

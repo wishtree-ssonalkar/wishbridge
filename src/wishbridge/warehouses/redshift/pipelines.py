@@ -24,11 +24,11 @@ from typing import Any
 
 from .rules import ERROR, INFO, WARNING, Finding
 
-SQL, CALL, MANUAL, WAIT = "sql", "call", "manual", "wait"
+SQL, CALL, MANUAL, WAIT, COPY, NOTEBOOK = "sql", "call", "manual", "wait", "copy", "notebook"
 
 KINDS = {
     "script": SQL, "sqlserverstoredprocedure": CALL, "wait": WAIT,
-    "copy": MANUAL, "tridentnotebook": MANUAL, "notebook": MANUAL, "refreshdataflow": MANUAL, "dataflow": MANUAL,
+    "copy": COPY, "tridentnotebook": NOTEBOOK, "notebook": NOTEBOOK, "refreshdataflow": MANUAL, "dataflow": MANUAL,
     "executepipeline": MANUAL, "ifcondition": MANUAL, "foreach": MANUAL, "until": MANUAL, "switch": MANUAL,
 }
 MANUAL_WHY = {
@@ -55,6 +55,8 @@ class Step:
     procedure: str = ""  # kind call: the stored procedure name
     arguments: list[str] = field(default_factory=list)
     note: str = ""
+    copy: dict = field(default_factory=dict)  # kind copy: what is read and where it goes (see _copy_spec)
+    notebook: str = ""  # kind notebook: the name the pipeline gives it, when it gives one
 
 
 @dataclass
@@ -98,8 +100,42 @@ def parse(text: str, name: str) -> Pipeline | None:
                               for p in params.values()]
         elif kind == WAIT:
             step.note = f"waits {tp.get('waitTimeInSeconds', '?')} seconds"
+        elif kind == COPY:
+            step.copy = _copy_spec(tp)
+            if not (step.copy.get("sink_table") and (step.copy.get("query") or step.copy.get("source_table") or step.copy.get("path"))):
+                step.kind = MANUAL  # not enough in the file to write the statement
+        elif kind == NOTEBOOK:
+            step.notebook = str(tp.get("notebookName") or (tp.get("notebook") or {}).get("referenceName") or "")
         steps.append(step)
     return Pipeline(name=name, steps=steps)
+
+
+def _dataset(side: dict) -> dict:
+    """The table (schema, table) or the file (folder, file, format) a Copy activity side points at."""
+    ds = (side.get("datasetSettings") or {})
+    tp = ds.get("typeProperties") or {}
+    out: dict[str, str] = {}
+    schema, table = str(tp.get("schema") or ""), str(tp.get("table") or tp.get("tableName") or "")
+    if table and not schema and "." in table:
+        schema, table = table.rsplit(".", 1)
+    if table:
+        out["schema"], out["table"] = schema.strip("[]"), table.strip("[]")
+    loc = tp.get("location") or {}
+    if loc:
+        out["path"] = "/".join(x for x in (str(loc.get("container") or loc.get("bucketName") or ""), str(loc.get("folderPath") or ""), str(loc.get("fileName") or "")) if x)
+    kind = (str(ds.get("type") or "") + str(side.get("type") or "")).lower()
+    out["format"] = "PARQUET" if "parquet" in kind else "JSON" if "json" in kind else "CSV" if "delimited" in kind or "csv" in kind else ""
+    out["header"] = "1" if tp.get("firstRowAsHeader", True) else "0"
+    return out
+
+
+def _copy_spec(tp: dict) -> dict:
+    """What a Copy activity moves: from a query, a table or a file, into a table."""
+    src, snk = tp.get("source") or {}, tp.get("sink") or {}
+    s, k = _dataset(src), _dataset(snk)
+    return {"query": str(src.get("sqlReaderQuery") or "").strip(), "source_table": (f"{s['schema']}.{s['table']}" if s.get("schema") else s.get("table", "")),
+            "path": s.get("path", ""), "format": s.get("format", ""), "header": s.get("header", "1"),
+            "sink_table": (f"{k['schema']}.{k['table']}" if k.get("schema") else k.get("table", ""))}
 
 
 def _literal(value: Any, kind: Any) -> str:
@@ -150,8 +186,45 @@ def cron_of(schedule: Any) -> tuple[str, str]:
     return str(schedule or "").strip(), "UTC"
 
 
+def _notebook_for(s: Step, notebooks: dict[str, str]) -> tuple[str, bool] | None:
+    """(the procedure of the converted notebook this step runs, whether that was a guess) - by name, or the only one there is."""
+    for cand in (s.notebook, s.name):
+        if cand and _norm(cand) in notebooks:
+            return notebooks[_norm(cand)], False
+    if len(notebooks) == 1:
+        return next(iter(notebooks.values())), True
+    return None
+
+
+def _copy_body(s: Step, pipeline: str, qual: str, translate: Any) -> tuple[str, str, list[Finding]]:
+    """(the task body, why not, findings) for a Copy activity: INSERT ... SELECT from a query or table, or COPY INTO from a stage."""
+    c = s.copy
+    sink = f"{qual}{c['sink_table'].split('.')[-1]}"
+    if c.get("query"):
+        sql, f = translate(c["query"])
+        if any(x.severity == ERROR for x in f):
+            return "", "the Copy query could not be translated", f
+        return f"  INSERT INTO {sink}\n  " + sql.strip().rstrip(";").replace("\n", "\n  ") + ";", "", f
+    if c.get("source_table"):
+        return f"  INSERT INTO {sink} SELECT * FROM {qual}{c['source_table'].split('.')[-1]};", "", \
+            [Finding("pipeline-copy", WARNING, 1, "copies a whole table with SELECT *: check that the columns line up and that the target is emptied first if that is wanted.")]
+    if c.get("path") and c.get("format"):
+        stage = f"{qual}{ident(pipeline)}_STAGE"
+        folder = c["path"].split("/", 1)[-1]
+        fmt = {"CSV": f"TYPE = CSV SKIP_HEADER = {c.get('header', '1')} FIELD_OPTIONALLY_ENCLOSED_BY = '\"'", "PARQUET": "TYPE = PARQUET", "JSON": "TYPE = JSON"}[c["format"]]
+        extra = ", MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE" if c["format"] in ("PARQUET", "JSON") else ""
+        return f"  COPY INTO {sink} FROM @{stage}/{folder} FILE_FORMAT = ({fmt}){extra};", "", \
+            [Finding("pipeline-copy-stage", WARNING, 1, f"loads files with COPY INTO from the stage {stage}: create that stage on the storage the files are in "
+                                                          "(CREATE STAGE ... URL = ... STORAGE_INTEGRATION = ...) before switching the task on.")]
+    return "", MANUAL_WHY["copy"], []
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
 def to_snowflake(p: Pipeline, *, read: str, schedule: Any, schema: str, warehouse: str,
-                 translate: Any) -> tuple[str, list[Finding], list[dict[str, str]]]:
+                 translate: Any, notebooks: dict[str, str] | None = None) -> tuple[str, list[Finding], list[dict[str, str]]]:
     """(the Snowflake SQL, the findings, one line per step: what became of it). `translate(sql)` -> (sql, findings)."""
     findings: list[Finding] = []
     lines: list[dict[str, str]] = []
@@ -193,9 +266,26 @@ def to_snowflake(p: Pipeline, *, read: str, schedule: Any, schema: str, warehous
         elif s.kind == CALL and s.procedure:
             proc = s.procedure.replace("[", "").replace("]", "")
             proc = f"{qual}{proc.split('.')[-1]}" if qual else proc  # the procedure moves into the target schema with the tables
-            body = f"  CALL {proc}({', '.join(s.arguments)});  -- move the procedure to Snowflake first"
-            findings.append(Finding("pipeline-procedure", WARNING, 1, f"{s.name}: calls the procedure {proc}; it must exist in Snowflake (procedures are moved by hand)."))
-            status, why = "needs review", f"calls {proc}, which has to be moved by hand"
+            body = f"  CALL {proc}({', '.join(s.arguments)});"
+            findings.append(Finding("pipeline-procedure", WARNING, 1, f"{s.name}: calls the procedure {proc}; it must exist in Snowflake (WishBridge converts stored procedures from the code files: check that this one is among them)."))
+            status, why = "needs review", f"calls {proc}, which must be deployed too"
+        elif s.kind == COPY:
+            body, why, fs = _copy_body(s, p.name, qual, translate)
+            findings += [Finding(f.rule, f.severity, 1, f"{s.name}: {f.message}", f.fixed) for f in fs]
+            if body:
+                status = "needs review"
+            else:
+                reason = why
+                body = f"  SELECT 1;  -- FIXME (WishBridge): {reason}"
+                findings.append(Finding("pipeline-manual", ERROR, 1, f"{s.name}: {reason}."))
+                status = "manual"
+        elif s.kind == NOTEBOOK and _notebook_for(s, notebooks or {}):
+            proc, assumed = _notebook_for(s, notebooks or {})
+            body = f"  CALL {proc}();"
+            findings.append(Finding("pipeline-notebook", WARNING, 1, f"{s.name}: runs the converted notebook {proc}"
+                                    + (" (the pipeline does not name its notebook: it is the only one in the project, check that it is the right one)" if assumed else "")
+                                    + "; only its Spark SQL was converted, check the procedure."))
+            status, why = "needs review", f"calls the converted notebook {proc}"
         elif s.kind == WAIT:
             body = "  SELECT 1;  -- Wait activity: nothing to do, tasks follow each other"
             why = s.note
