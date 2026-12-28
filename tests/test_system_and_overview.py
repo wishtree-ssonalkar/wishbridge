@@ -101,3 +101,19 @@ def test_old_java_is_reported_and_record_is_saved(monkeypatch, tmp_path):
     rec = system.load_report(tmp_path / "check.json")
     assert rec["ready"] is False and rec["requirements"][0]["version"] == "8" and rec["computer"]["os"]
     assert system.load_report(tmp_path / "project_copy.json") == rec
+
+
+def test_system_check_knows_the_drivers_of_the_other_targets(tmp_path):
+    from types import SimpleNamespace
+
+    from wishbridge import system
+
+    keys = {r.key for r in system.requirements()}
+    assert {"driver-snowflake", "driver-fabric", "driver-bigquery", "driver-redshift"} <= keys
+    # a Fabric -> Snowflake project needs the two drivers, and not the Databricks toolkit
+    cfg = SimpleNamespace(target="snowflake", source=SimpleNamespace(key="fabric"))
+    assert system.needed_for(cfg) == {"driver-snowflake", "driver-fabric"}
+    # with no project open, one complete target is enough to start
+    mk = lambda key, group, ok: system.Status(key, key, ok, "", "", "", group=group)  # noqa: E731
+    assert system.ready([mk("cli", "databricks", False), mk("driver-snowflake", "snowflake", True)], any_target=True)
+    assert not system.ready([mk("cli", "databricks", False), mk("driver-snowflake", "snowflake", False)], any_target=True)

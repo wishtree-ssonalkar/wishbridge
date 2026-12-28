@@ -2,7 +2,7 @@
 
 For a target other than Databricks, Convert translates the SQL code with sqlglot instead of the LakeBridge converters.
 Deploying the code (tables, views, pipeline tasks) and copying the data run on the connection of Settings; running notebooks stays Databricks-only.
-ETL jobs (SSIS, Informatica, DataStage) have no translation for another target yet: they are listed for manual work.
+SSIS packages (.dtsx) are converted to Snowflake tasks, or a stored procedure/script for the other targets (tasks, simple data flows, order); Informatica and DataStage jobs are listed for manual work.
 """
 
 from __future__ import annotations
@@ -127,14 +127,19 @@ def _into_schema(node: Any, schema: str) -> None:
 
 
 def _types_for(node: Any, write: str) -> None:
-    """Types the target has no name for: T-SQL BIT is a yes/no value, which Snowflake calls BOOLEAN."""
+    """Types the target has no name for: T-SQL BIT is a yes/no value, which Snowflake calls BOOLEAN and BigQuery BOOL;
+    a date and time without a time zone (DATETIME2) is a DATETIME in BigQuery, which takes no precision."""
     from sqlglot import exp
 
-    if write != "snowflake":
+    if write not in ("snowflake", "bigquery"):
         return
+    T = exp.DataType.Type
     for dt in node.find_all(exp.DataType):
-        if dt.this == exp.DataType.Type.BIT:
-            dt.set("this", exp.DataType.Type.BOOLEAN)
+        if dt.this == T.BIT:
+            dt.set("this", T.BOOLEAN)
+        elif write == "bigquery" and dt.this in (T.DATETIME2, T.SMALLDATETIME, T.DATETIME, T.TIMESTAMP, T.TIMESTAMPNTZ):
+            dt.set("this", T.DATETIME)
+            dt.set("expressions", None)
 
 
 # Words T-SQL keeps for itself: a Snowflake column named LINENO or KEY must be written in brackets for Fabric
@@ -148,6 +153,11 @@ OUTER OVER PERCENT PIVOT PLAN PRECISION PRIMARY PRINT PROC PROCEDURE PUBLIC RAIS
 RESTORE RESTRICT RETURN REVERT REVOKE RIGHT ROLLBACK ROWCOUNT ROWGUIDCOL RULE SAVE SCHEMA SELECT SESSION_USER SET SETUSER SHUTDOWN SOME
 STATISTICS SYSTEM_USER TABLE TABLESAMPLE TEXTSIZE THEN TO TOP TRAN TRANSACTION TRIGGER TRUNCATE TSEQUAL UNION UNIQUE UNPIVOT UPDATE
 UPDATETEXT USE USER VALUES VARYING VIEW WAITFOR WHEN WHERE WHILE WITH WRITETEXT""".split())
+_BQ_RESERVED = frozenset("""ALL AND ANY ARRAY AS ASC ASSERT_ROWS_MODIFIED AT BETWEEN BY CASE CAST COLLATE CONTAINS CREATE CROSS CUBE CURRENT DEFAULT
+DEFINE DESC DISTINCT ELSE END ENUM ESCAPE EXCEPT EXCLUDE EXISTS EXTRACT FALSE FETCH FOLLOWING FOR FROM FULL GROUP GROUPING GROUPS HASH
+HAVING IF IGNORE IN INNER INTERSECT INTERVAL INTO IS JOIN LATERAL LEFT LIKE LIMIT LOOKUP MERGE NATURAL NEW NO NOT NULL NULLS OF ON OR
+ORDER OUTER OVER PARTITION PRECEDING PROTO QUALIFY RANGE RECURSIVE RESPECT RIGHT ROLLUP ROWS SELECT SET SOME STRUCT TABLESAMPLE THEN
+TO TREAT TRUE UNBOUNDED UNION UNNEST USING WHEN WHERE WINDOW WITH WITHIN""".split())
 _DATE_FORMATS = {"YYYY-MM-DD": ("VARCHAR(10)", 23), "YYYY-MM-DD HH24:MI:SS": ("VARCHAR(19)", 120), "YYYYMMDD": ("VARCHAR(8)", 112)}
 _NO_FABRIC_TYPE = ("VARIANT", "OBJECT", "ARRAY", "JSON", "MAP", "STRUCT")
 
@@ -203,6 +213,35 @@ def _fabric_fixes(node: Any) -> list[tuple[str, str]]:
     return notes
 
 
+def _bigquery_fixes(node: Any) -> list[tuple[str, str]]:
+    """What BigQuery's SQL does not take as it comes out of the translator: a NULL constraint, inline keys, words it keeps for itself."""
+    from sqlglot import exp
+
+    notes: list[tuple[str, str]] = []
+    for ident in node.find_all(exp.Identifier):
+        if not ident.args.get("quoted") and ident.name.upper() in _BQ_RESERVED and not isinstance(ident.parent, (exp.Func, exp.Anonymous)):
+            ident.set("quoted", True)
+    if not isinstance(node, exp.Create) or str(node.args.get("kind") or "").upper() != "TABLE":
+        return notes
+    for cc in list(node.find_all(exp.ColumnConstraint)):
+        kind = cc.args.get("kind")
+        if isinstance(kind, exp.NotNullColumnConstraint) and kind.args.get("allow_null"):  # an explicit NULL: columns are nullable already
+            cc.pop()
+    keys = 0
+    for cc in list(node.find_all(exp.ColumnConstraint)):
+        if isinstance(cc.args.get("kind"), (exp.PrimaryKeyColumnConstraint, exp.UniqueColumnConstraint)):
+            cc.pop()
+            keys += 1
+    schema = node.this
+    for item in list(schema.expressions if isinstance(schema, exp.Schema) else []):
+        if isinstance(item, (exp.PrimaryKey, exp.UniqueColumnConstraint, exp.Constraint)):
+            item.pop()
+            keys += 1
+    if keys:
+        notes.append(("info", f"{keys} primary/unique key(s) left out: BigQuery does not enforce keys."))
+    return notes
+
+
 def translate(sql: str, read: str, write: str, target_label: str = "the target", schema: str = "") -> tuple[str, list[Finding]]:
     """The SQL in the target's dialect, with a finding for each statement that could not be translated or is only a guess.
     `schema` is the target's schema: tables named with another schema are moved into it."""
@@ -228,6 +267,9 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
             _into_schema(item, schema)
         try:
             _types_for(item, write)
+            if write == "bigquery":
+                for sev, text in _bigquery_fixes(item):
+                    findings.append(Finding("target-bigquery", INFO if sev == "info" else WARNING, 1, text))
             if write == "fabric":
                 for sev, text in _fabric_fixes(item):
                     findings.append(Finding("target-fabric", INFO if sev == "info" else WARNING, 1, text))
@@ -314,18 +356,67 @@ def _convert_pipeline(cfg, rel, src, entry, final_dir, read, target, notebooks=N
     return findings
 
 
+def _convert_ssis(cfg, rel, src, entry, final_dir, read, target):
+    """An SSIS package (.dtsx) -> Snowflake tasks, or one stored procedure / script for a target without tasks."""
+    from . import etl_ssis, pipelines
+
+    def other_package(name: str) -> str | None:
+        for cand in (src.parent / name, cfg.input_dir / name):
+            if cand.is_file():
+                return read_source(cand)
+        return None
+
+    p = etl_ssis.parse(read_source(src), rel.stem, other_package)
+    entry["kind"] = "package"
+    if p is None:
+        entry["converter"] = "WishBridge SSIS reader"
+        return [Finding("target-etl", ERROR, 1, "This .dtsx file could not be read as an SSIS package: rebuild it by hand.")]
+    if not p.steps:
+        entry["converter"] = "WishBridge SSIS reader"
+        return [Finding("target-etl", INFO, 1, "The package has no tasks.")]
+    conn = dict(getattr(cfg, "target_connection", None) or {})
+    schema = conn.get("schema", "")
+    tr = lambda sql: translate(sql, read, target.dialect, target.label, schema)  # noqa: E731
+    if cfg.target == "snowflake":
+        text, findings, lines = pipelines.to_snowflake(
+            p, read=read, schedule=_schedules(cfg).get(p.name) or _schedules(cfg).get(rel.name), schema=schema,
+            warehouse=conn.get("warehouse", ""), translate=tr)
+        entry["converter"] = "WishBridge SSIS reader to Snowflake tasks"
+    else:
+        text, findings, lines = pipelines.to_script(p, schema=schema, translate=tr, target=cfg.target, label=target.label)
+        entry["converter"] = f"WishBridge SSIS reader to {target.label} SQL"
+    findings.append(Finding("target-etl-scope", INFO, 1, "Converted from the package: Execute SQL tasks, simple data flows (one source, one destination, "
+                            "Derived Columns that are plain expressions) and the order of the tasks. Script tasks, lookups, aggregates, loops, "
+                            "connections, parameters and variables are not converted: those steps are marked FIXME."))
+    entry["steps"] = lines
+    if text:
+        dest = final_dir / "packages" / f"{p.name}.sql"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        entry["final"] = entry["converted"] = str(dest)
+    return findings
+
+
 def split_script(text: str) -> list[str]:
     """The statements of a converted file. A `$$ ... $$` block (a task or procedure body) stays in one piece;
     lines that are only comments are dropped (a FIXME comment is something to do by hand, not a statement)."""
     out: list[str] = []
     cur: list[str] = []
-    in_block = False
+    in_block = in_proc = False
     for line in text.splitlines():
         if not in_block and not cur and (not line.strip() or line.strip().startswith("--")):
             continue
         cur.append(line)
         if line.count("$$") % 2:
             in_block = not in_block
+        if len(cur) == 1 and re.match(r"\s*CREATE\s+(OR\s+ALTER\s+)?PROC", line, re.I):  # a T-SQL procedure runs to its END; at the left edge
+            in_proc = True
+        if in_proc:
+            if re.match(r"END;?\s*$", line):
+                in_proc = False
+                out.append("\n".join(cur).strip())
+                cur = []
+            continue
         if not in_block and re.sub(r"\s+--[^'\"]*$", "", line).rstrip().endswith(";"):  # a trailing comment does not hide the end of a statement
             out.append("\n".join(cur).strip())
             cur = []
@@ -544,6 +635,8 @@ def run_convert(cfg: ProjectConfig, use_ai: bool | None = None) -> dict[str, Any
             findings = _convert_pipeline(cfg, rel, src, entry, final_dir, read or "tsql", target, notebooks["procedures"])
             if findings is None:  # some other JSON file: not part of the code
                 continue
+        elif rel.suffix.lower() == ".dtsx":
+            findings = _convert_ssis(cfg, rel, src, entry, final_dir, read or "tsql", target)
         elif rel.suffix.lower() in SQL_SUFFIXES and read:
             raw_text = read_source(src)
             lang = detect_language(raw_text, read)

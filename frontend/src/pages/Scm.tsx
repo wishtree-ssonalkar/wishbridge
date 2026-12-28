@@ -169,6 +169,9 @@ function SystemCheck({ state, onState, onError, skip, onSkip }: { state: SystemS
   }
   if (!state) return <p className="muted">Checking…</p>;
   const missing = state.items.filter((i) => !i.ok);
+  const GROUP: Record<string, string> = { databricks: "Databricks", snowflake: "Snowflake", fabric: "Microsoft Fabric", bigquery: "BigQuery", redshift: "Redshift" };
+  const groups = Array.from(new Set(state.items.map((i) => i.group || "databricks")));
+  const readyFor = groups.filter((g) => state.items.filter((i) => (i.group || "databricks") === g).every((i) => i.ok)).map((g) => GROUP[g] ?? g);
   return (
     <Card>
       <div className="row">
@@ -187,7 +190,7 @@ function SystemCheck({ state, onState, onError, skip, onSkip }: { state: SystemS
       </div>
       {!state.checked && !state.app && <Help>Check that this computer has what WishBridge needs before opening a project.</Help>}
       {state.installing && <Alert kind="info">⏳ Installing in the background: {state.installing}</Alert>}
-      {state.checked && !state.installing && (missing.length === 0 ? <Alert kind="ok">{state.app ? "✅ Running in Databricks" : "✅ This computer is ready"}</Alert> : <Alert kind="bad">{state.app ? "The app is missing access: " : "Missing: "}{missing.map((m) => m.name).join(", ")}</Alert>)}
+      {state.checked && !state.installing && (missing.length === 0 ? <Alert kind="ok">{state.app ? "✅ Running in Databricks" : "✅ This computer is ready"}</Alert> : !state.app && state.ready ? <Alert kind="ok">✅ This computer is ready for: {readyFor.join(", ")}. What is missing below is only needed for those other targets.</Alert> : <Alert kind="bad">{state.app ? "The app is missing access: " : "Missing: "}{missing.map((m) => m.name).join(", ")}</Alert>)}
       {state.checked && (
         <>
           <button className="btn link" onClick={() => setShowAll(!showAll)}>
@@ -196,7 +199,7 @@ function SystemCheck({ state, onState, onError, skip, onSkip }: { state: SystemS
           {(showAll || missing.length > 0) &&
             state.items.map((i) => (
               <div key={i.key} style={{ margin: "6px 0" }}>
-                {i.ok ? "✅" : "❌"} <b>{i.name}</b> {i.version && <code>{i.version}</code>} <span className="muted">– {i.detail}</span>
+                {i.ok ? "✅" : "❌"} <b>{i.name}</b> {state.items.some((x) => x.group && x.group !== "databricks") && <span className="muted">[{GROUP[i.group || "databricks"] ?? i.group}]</span>} {i.version && <code>{i.version}</code>} <span className="muted">– {i.detail}</span>
                 {!i.ok && i.fix && <pre style={{ margin: "4px 0 0", whiteSpace: "pre-wrap" }}>{i.fix}</pre>}
               </div>
             ))}

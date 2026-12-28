@@ -204,7 +204,11 @@ def _copy_body(s: Step, pipeline: str, qual: str, translate: Any) -> tuple[str, 
         sql, f = translate(c["query"])
         if any(x.severity == ERROR for x in f):
             return "", "the Copy query could not be translated", f
-        return f"  INSERT INTO {sink}\n  " + sql.strip().rstrip(";").replace("\n", "\n  ") + ";", "", f
+        cols = f" ({', '.join(c['columns'])})" if c.get("columns") else ""
+        if c.get("same_db") is False and c.get("source_connection"):
+            f = f + [Finding("pipeline-copy-source", WARNING, 1, f"the data is read from the connection '{c['source_connection']}', a different database from the target "
+                                                                 f"('{c.get('target_connection', '')}'): load that source into the target first (WishBridge data copy) so the query can run there.")]
+        return f"  INSERT INTO {sink}{cols}\n  " + sql.strip().rstrip(";").replace("\n", "\n  ") + ";", "", f
     if c.get("source_table"):
         return f"  INSERT INTO {sink} SELECT * FROM {qual}{c['source_table'].split('.')[-1]};", "", \
             [Finding("pipeline-copy", WARNING, 1, "copies a whole table with SELECT *: check that the columns line up and that the target is emptied first if that is wanted.")]
@@ -302,3 +306,57 @@ def to_snowflake(p: Pipeline, *, read: str, schedule: Any, schema: str, warehous
     out.append(f"-- Switch the schedule on when the steps are ready (the root task last):\n-- SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('{root}');\n-- ALTER TASK {root} RESUME;")
     findings.append(Finding("pipeline-preview", INFO, 1, "Read from the Fabric pipeline JSON and written as Snowflake tasks (preview): read them before switching the schedule on."))
     return "\n".join(out) + "\n", findings, lines
+
+
+def to_script(p: Pipeline, *, schema: str, translate: Any, target: str, label: str) -> tuple[str, list[Finding], list[dict[str, str]]]:
+    """For a target without tasks (Microsoft Fabric, BigQuery...): the steps in order as one stored procedure (Fabric) or one script.
+    (the SQL, the findings, one line per step). The steps run one after the other, as the precedence constraints say."""
+    findings: list[Finding] = []
+    lines: list[dict[str, str]] = []
+    qual = f"{schema}." if schema else ""
+    try:
+        steps = order(p)
+    except PipelineError as e:
+        return "", [Finding("pipeline-cycle", ERROR, 1, str(e))], []
+    body: list[str] = []
+    for s in steps:
+        status, why, text = "converted", "", ""
+        if s.kind == SQL and s.sql:
+            parts, bad = [], False
+            for raw in s.sql:
+                sql, f = translate(raw)
+                bad = bad or any(x.severity == ERROR for x in f)
+                findings += [Finding(x.rule, x.severity, 1, f"{s.name}: {x.message}", x.fixed) for x in f]
+                parts.append(sql.strip().rstrip(";") + ";")
+            text = "\n".join(parts)
+            if bad:
+                status, why = "needs review", "part of the SQL could not be translated"
+        elif s.kind == COPY:
+            text, why, fs = _copy_body(s, p.name, qual, translate)
+            findings += [Finding(f.rule, f.severity, 1, f"{s.name}: {f.message}", f.fixed) for f in fs]
+            text = text.strip()
+            if text:
+                status = "needs review"
+            else:
+                findings.append(Finding("pipeline-manual", ERROR, 1, f"{s.name}: {why}."))
+                text, status = f"-- FIXME (WishBridge): {why}", "manual"
+        else:
+            reason = s.note or MANUAL_WHY.get(s.activity_type.lower(), f"a '{s.activity_type}' step has no automatic conversion")
+            findings.append(Finding("pipeline-manual", ERROR, 1, f"{s.name}: {reason}."))
+            text, status, why = f"-- FIXME (WishBridge): {reason}", "manual", reason
+        if s.note and status != "manual":
+            findings.append(Finding("pipeline-condition", WARNING, 1, f"{s.name}: {s.note}."))
+            why = why or s.note
+        waits = f" (after {', '.join(s.waits_for)})" if s.waits_for else ""
+        body.append(f"-- Step: {s.name} ({s.activity_type}){waits}\n{text}")
+        lines.append({"step": s.name, "type": s.activity_type, "result": status, "note": why})
+    name = f"{qual}run_{ident(p.name)}"
+    if target == "fabric":
+        inner = "\n\n".join(body).replace("\n", "\n    ")
+        out = (f"-- Package {p.name}: its steps in order, as one stored procedure. Run it with: EXEC {name};\n"
+               f"-- The steps run one after the other; schedule the call with a Fabric pipeline.\n"
+               f"CREATE OR ALTER PROCEDURE {name}\nAS\nBEGIN\n    {inner}\nEND;\n")
+    else:
+        out = (f"-- Package {p.name}: its steps in order, as one script.\nBEGIN\n" + "\n\n".join(body) + "\nEND;\n")
+    findings.append(Finding("pipeline-preview", INFO, 1, f"Read from the SSIS package and written as {label} SQL (preview): read it before running it."))
+    return out, findings, lines

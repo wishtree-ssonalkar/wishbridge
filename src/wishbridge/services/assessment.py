@@ -198,9 +198,9 @@ def system_state() -> dict[str, Any]:
     items = _install.get("items")
     if items is None:
         return {"app": False, "ready": False, "checked": False, "installing": installing, "items": []}
-    return {"app": False, "ready": system.ready(items), "checked": True, "installing": installing,
+    return {"app": False, "ready": system.ready(items, any_target=True), "checked": True, "installing": installing,
             "items": [{"key": s.key, "name": s.name, "ok": bool(s.ok and s.compatible), "detail": s.why,
-                       "version": s.version, "fix": s.manual if not s.ok else
+                       "version": s.version, "group": s.group, "fix": s.manual if not s.ok else
                        (f"Version {s.version} is older than the minimum {s.minimum}." if not s.compatible else "")}
                       for s in items]}
 

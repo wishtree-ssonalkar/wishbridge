@@ -3,6 +3,8 @@
 What is needed depends on what you are doing:
   always            Databricks CLI (runs LakeBridge) and LakeBridge (Databricks Labs' migration toolkit)
   for the project   the converter(s) its source system uses (Morph and/or BladeBridge) and, for Morph, Java 11+
+  other targets     a project whose target is Snowflake, Microsoft Fabric, BigQuery or Redshift needs that platform's
+                    Python driver (and the driver of its source, when the source is Snowflake or Fabric) instead of the above
 A Databricks login is only needed in the migration phase; it is checked there, not here.
 
 Installs use winget (Windows), Homebrew (macOS) or the Databricks CLI itself, and run in the background
@@ -33,6 +35,7 @@ REPORT = Path.home() / ".wishbridge" / "system_check.json"
 NETWORK_HINT = ("If you are on an office network that inspects HTTPS (e.g. Sophos), downloads can be blocked: "
                 "try another network (e.g. a mobile hotspot) and press Install again.")
 CORE = ("cli", "lakebridge")
+DRIVER_GROUPS = ("snowflake", "fabric", "bigquery", "redshift")
 
 
 @dataclass
@@ -47,6 +50,7 @@ class Requirement:
     version: Callable[[], str] = lambda: ""
     minimum: str = ""                        # human-readable minimum, checked by `compatible`
     compatible: Callable[[str], bool] = lambda v: True
+    group: str = "databricks"                # databricks | snowflake | fabric | bigquery | redshift
 
 
 @dataclass
@@ -61,6 +65,7 @@ class Status:
     compatible: bool = True
     minimum: str = ""
     needed: bool = True
+    group: str = "databricks"
     log: list[str] = field(default_factory=list)
 
 
@@ -167,12 +172,71 @@ def requirements() -> list[Requirement]:
             lambda: [_cli() + ["labs", "lakebridge", "install-transpile", "--interactive", "false"]],
             "databricks labs lakebridge install-transpile --interactive false", after=("cli", "lakebridge"),
             version=lambda folder=folder: _state_version(folder)))
+    reqs += _driver_requirements()
     return reqs
+
+
+def _module(name: str) -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _fabric_driver() -> str | None:
+    """Where Fabric can be reached from: pyodbc with the Microsoft ODBC driver 18, or the mssql-python package (and azure-identity for the sign-in)."""
+    if not _module("azure.identity"):
+        return None
+    if _module("mssql_python"):
+        return "mssql-python"
+    if _module("pyodbc"):
+        try:
+            import pyodbc
+
+            if "ODBC Driver 18 for SQL Server" in pyodbc.drivers():
+                return "pyodbc + ODBC Driver 18"
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _pip(*packages: str) -> list[list[str]]:
+    return [[sys.executable, "-m", "pip", "install", *packages]]
+
+
+def _driver_requirements() -> list[Requirement]:
+    """The Python drivers WishBridge needs to reach a target (or source) that is not Databricks."""
+    def one(key: str, name: str, why: str, module: str, packages: tuple[str, ...]) -> Requirement:
+        return Requirement(f"driver-{key}", name, why, lambda: module if _module(module.split(".")[0]) and _module_ok(module) else None,
+                           lambda: _pip(*packages), f"pip install {' '.join(packages)}", group=key)
+
+    return [
+        one("snowflake", "Snowflake driver", "connects to Snowflake (deploy, copy and compare the data)", "snowflake.connector", ("snowflake-connector-python",)),
+        Requirement("driver-fabric", "Microsoft Fabric driver", "connects to a Fabric warehouse (sign-in with Microsoft, then deploy, copy and compare)",
+                    _fabric_driver, lambda: _pip("azure-identity", "mssql-python"),
+                    "pip install azure-identity mssql-python   (or pyodbc with the 'ODBC Driver 18 for SQL Server')", group="fabric"),
+        one("bigquery", "BigQuery driver", "connects to Google BigQuery", "google.cloud.bigquery", ("google-cloud-bigquery",)),
+        one("redshift", "Redshift driver", "connects to Amazon Redshift", "redshift_connector", ("redshift_connector",)),
+    ]
+
+
+def _module_ok(name: str) -> bool:
+    return _module(name)
 
 
 def needed_for(cfg=None) -> set[str]:
     """Requirements this work needs: the core always; a project adds its converter(s) and, for Morph, Java."""
     keys = set(CORE)
+    target = getattr(cfg, "target", "databricks") if cfg is not None else "databricks"
+    if cfg is not None and target not in ("databricks", "", None):
+        # another target: the Databricks toolkit and converters are not used (the SQL is translated by WishBridge itself)
+        keys = {f"driver-{target}"} if target in DRIVER_GROUPS else set()
+        src = getattr(getattr(cfg, "source", None), "key", "")
+        if src in ("fabric", "snowflake"):  # a live source connection (data copy, compare) uses its driver too
+            keys.add(f"driver-{src}")
+        return keys
     if cfg is not None:
         from .config import fallback_converter
 
@@ -191,11 +255,18 @@ def check(needed: set[str] | None = None) -> list[Status]:
         v = r.version() if where else ""
         out.append(Status(r.key, r.name, bool(where), where or "not installed", r.why, r.manual, version=v,
                           compatible=r.compatible(v) if where else True, minimum=r.minimum,
-                          needed=needed is None or r.key in needed))
+                          needed=needed is None or r.key in needed, group=r.group))
     return out
 
 
-def ready(statuses: list[Status]) -> bool:
+def ready(statuses: list[Status], any_target: bool = False) -> bool:
+    """Everything the work needs is there. With no project open (any_target) one complete target is enough: the Databricks toolkit,
+    or the driver of Snowflake / Fabric / BigQuery / Redshift - what a project needs exactly is checked when it is open."""
+    if any_target:
+        groups: dict[str, list[Status]] = {}
+        for s in statuses:
+            groups.setdefault(s.group, []).append(s)
+        return any(all(s.ok and s.compatible for s in g) for g in groups.values())
     return all(s.ok and s.compatible for s in statuses if s.needed)
 
 

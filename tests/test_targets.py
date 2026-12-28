@@ -315,3 +315,75 @@ CREATE OR REPLACE TASK A.TK WAREHOUSE = W SCHEDULE = '60 MINUTE' AS CALL A.P();
     assert "-- FIXME" in out and "CREATE OR REPLACE TASK" in out  # the task is for hand work
     assert any(f.severity == "error" and "TASK" in f.message for f in findings)
     assert any("DEFAULT" in f.message for f in findings) and any("VARIANT" in f.message for f in findings)
+
+
+def test_fabric_sql_translates_to_bigquery_types_it_accepts():
+    import re
+
+    import sqlglot
+
+    from wishbridge.warehouses.ssis import targets
+
+    sql = """CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY, Name VARCHAR(50) NULL, IsActive BIT NOT NULL, At DATETIME2(6) NULL, Amount DECIMAL(12,2), [Order] INT);"""
+    out, findings = targets.translate(sql, "fabric", "bigquery", "Google BigQuery", "ds")
+    assert "BIT" not in out and "BOOL" in out and "DATETIME" in out and "TIMESTAMP" not in out
+    assert not re.search(r"(?<!NOT) NULL[,\n]", out) and "PRIMARY KEY" not in out and "`Order`" in out
+    sqlglot.parse_one(out.strip().rstrip(";"), read="bigquery")  # it reads back as BigQuery SQL
+    assert any("key" in f.message for f in findings)
+
+
+DEMO_SSIS = Path(__file__).resolve().parents[1] / "examples" / "ssis-demo" / "input" / "SalesDW_ETL"
+
+
+def _ssis_project(tmp_path, target):
+    import shutil
+
+    code = tmp_path / "code"
+    shutil.copytree(DEMO_SSIS, code)
+    (tmp_path / "project.yml").write_text(
+        f"source: ssis\ntarget: {target}\ninput: '{code.as_posix()}'\ntarget_connection: {{schema: MIG, warehouse: WH}}\n", encoding="utf-8")
+    from wishbridge.warehouses.ssis.config import load_config as load_ssis
+
+    return load_ssis(tmp_path / "project.yml")
+
+
+def test_ssis_expressions_are_read_only_when_certain():
+    from wishbridge.warehouses.ssis.etl_ssis import Unsupported, expression_to_sql
+
+    cols = {"FirstName", "LastName", "Email"}
+    assert expression_to_sql('TRIM(FirstName) + " " + TRIM(LastName)', cols) == "CONCAT(TRIM(FirstName), ' ', TRIM(LastName))"
+    assert "CHARINDEX('@', Email)" in expression_to_sql('LOWER(SUBSTRING(Email, FINDSTRING(Email, "@", 1) + 1, LEN(Email)))', cols)
+    for bad in ('Email == "x" ? 1 : 2', "(DT_WSTR,10)FirstName", "Nope + 1", "RAND()"):
+        with pytest.raises(Unsupported):
+            expression_to_sql(bad, cols)
+
+
+def test_ssis_package_becomes_snowflake_tasks_in_order(tmp_path):
+    from wishbridge.warehouses.ssis.targets import run_convert as convert
+
+    cfg = _ssis_project(tmp_path, "snowflake")
+    res = convert(cfg)
+    files = {f["file"]: f for f in res["files"] if f["kind"] == "package"}
+    assert {"LoadDimCustomer.dtsx", "LoadFactSales.dtsx", "Master.dtsx"} <= set(files)
+    text = Path(files["LoadDimCustomer.dtsx"]["final"]).read_text(encoding="utf-8")
+    assert text.count("CREATE OR REPLACE TASK") == 4  # root + 3 steps
+    assert "AFTER MIG.LOADDIMCUSTOMER_TRUNCATE_STAGING_CUSTOMER" in text
+    assert "INSERT INTO MIG.Customer" in text and "CONCAT(COALESCE(TRIM(FirstName)" in text
+    steps = {s["step"]: s["result"] for s in files["LoadDimCustomer.dtsx"]["steps"]}
+    assert steps["Truncate Staging Customer"] == "converted" and steps["Stage Customers"] == "needs review"
+    master = Path(files["Master.dtsx"]["final"]).read_text(encoding="utf-8")
+    assert "RUN_LOADDIMCUSTOMER_TRUNCATE_STAGING_CUSTOMER" in master  # the called package is inlined
+    fact = files["LoadFactSales.dtsx"]
+    assert any(s["result"] == "manual" for s in fact["steps"])  # lookup + aggregate: by hand, flagged
+    assert fact["status"] == "needs-fix"
+
+
+def test_ssis_package_becomes_a_fabric_procedure(tmp_path):
+    from wishbridge.warehouses.ssis.targets import run_convert as convert, split_script
+
+    cfg = _ssis_project(tmp_path, "fabric")
+    res = convert(cfg)
+    f = next(x for x in res["files"] if x["file"] == "LoadDimCustomer.dtsx")
+    text = Path(f["final"]).read_text(encoding="utf-8")
+    assert "CREATE OR ALTER PROCEDURE MIG.run_LOADDIMCUSTOMER" in text and text.rstrip().endswith("END;")
+    assert len(split_script(text)) == 1  # the procedure is deployed as one statement

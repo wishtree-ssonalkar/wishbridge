@@ -72,7 +72,7 @@ export type CodeInfo = {
   suggested_name: string;
   databases: { name: string; files: number }[];
 };
-export type SystemItem = { key: string; name: string; ok: boolean; detail: string; fix: string; version?: string };
+export type SystemItem = { key: string; name: string; ok: boolean; detail: string; fix: string; version?: string; group?: string };
 export type SystemState = { app: boolean; ready: boolean; checked: boolean; installing: string; items: SystemItem[] };
 export type FolderResult = { kind: "project"; project: ProjectSummary } | { kind: "code"; code: CodeInfo };
 export type Area = { area: string; title: string; icon: string; wave: number; objects: number; tables: number; code: number; hours: number | null };
