@@ -216,7 +216,24 @@ def test_the_check_after_a_snowflake_deploy_flags_a_task_that_is_not_suspended(t
     notes = [r.get("note") for r in out["results"]]
     assert "table ORDERS exists" in notes and "procedure CLOSE_OLD exists" in notes and "task PL_START: suspended" in notes
     assert out["ok"] is False and out["passed"] == 3 and out["statements"] == 4  # one task would run by itself
-    assert _verify(SimpleNamespace(target="fabric"), Conn(), "dbo") is None
+    assert _verify(SimpleNamespace(target="bigquery"), Conn(), "dbo") is None
+
+
+def test_the_check_after_a_fabric_deploy_lists_tables_views_and_routines():
+    from types import SimpleNamespace
+
+    from wishbridge.warehouses.ssis.targets import _verify
+
+    class Conn:
+        def fetch(self, sql):
+            if "ROUTINES" in sql:
+                return [("USP_X", "PROCEDURE")]
+            return [("ORDERS", "BASE TABLE"), ("VW_A", "VIEW")]
+
+    out = _verify(SimpleNamespace(target="fabric"), Conn(), "E2E")
+    notes = [r["note"] for r in out["results"]]
+    assert out["file"] == "Check in Microsoft Fabric" and out["ok"] and out["passed"] == 3
+    assert notes == ["table ORDERS exists", "view VW_A exists", "procedure USP_X exists"]
 
 
 def test_a_real_fabric_export_with_a_script_a_procedure_call_and_a_copy_converts():
@@ -270,3 +287,31 @@ def test_code_folders_offers_a_folder_with_its_own_files_and_hides_internal_ones
         assert hosting.code_folders(w) == ["multi/code", "multi/ssis", "sample"]
     finally:
         mp.undo()
+
+
+def test_a_statement_with_a_comment_in_front_is_still_ddl():
+    from wishbridge.warehouses.ssis import targets
+
+    assert targets._kind("/* Reports over the warehouse */\nCREATE OR ALTER VIEW s.v AS SELECT 1") == "ddl"
+    assert targets._kind("-- note\n/* more */ CREATE TABLE t (a INT)") == "ddl"
+    assert targets._kind("/* x */ INSERT INTO t VALUES (1)") == "dml"
+    assert targets._head("/* a */\n-- b\nCREATE VIEW v AS SELECT 1").startswith("CREATE VIEW")
+
+
+def test_snowflake_code_translates_to_fabric_sql_that_fabric_accepts():
+    from wishbridge.warehouses.ssis import targets
+
+    sql = """
+CREATE OR REPLACE TABLE A.T (ID NUMBER(38,0) NOT NULL PRIMARY KEY, LINENO NUMBER, FLAG BOOLEAN DEFAULT TRUE, J VARIANT,
+                             C TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(), N VARCHAR);
+CREATE OR REPLACE VIEW A.V AS SELECT IFF(t.ID > 1, 'a', 'b') AS X, TO_VARCHAR(t.C, 'YYYY-MM-DD') AS D FROM A.T t;
+CREATE OR REPLACE TASK A.TK WAREHOUSE = W SCHEDULE = '60 MINUTE' AS CALL A.P();
+"""
+    out, findings = targets.translate(sql, "snowflake", "fabric", "Microsoft Fabric", "dbo")
+    assert "OR ALTER TABLE" not in out and "OR REPLACE" not in out.split("CREATE OR ALTER VIEW")[0]
+    assert "PRIMARY KEY" not in out and "DEFAULT" not in out and "SQL_VARIANT" not in out
+    assert "[LINENO]" in out and "BIT" in out and "VARCHAR(MAX)" in out
+    assert "IIF(" in out and "CONVERT(VARCHAR(10)" in out
+    assert "-- FIXME" in out and "CREATE OR REPLACE TASK" in out  # the task is for hand work
+    assert any(f.severity == "error" and "TASK" in f.message for f in findings)
+    assert any("DEFAULT" in f.message for f in findings) and any("VARIANT" in f.message for f in findings)

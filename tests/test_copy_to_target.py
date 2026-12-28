@@ -303,3 +303,16 @@ def test_the_merge_statement_updates_by_key_and_adds_the_new(project):
     sql = copy_to_target.merge_sql(cfg, C(), "Orders", "Orders__wb_stg", ["OrderId", "Total"], ["OrderId"])
     assert sql == ("MERGE INTO DB.S.Orders AS t USING DB.S.Orders__wb_stg AS s ON t.OrderId = s.OrderId "
                    "WHEN MATCHED THEN UPDATE SET Total = s.Total WHEN NOT MATCHED THEN INSERT (OrderId, Total) VALUES (s.OrderId, s.Total);")
+
+
+def test_newer_compares_dates_as_dates_not_as_text():
+    import datetime as dt
+
+    from wishbridge.warehouses.ssis.copy_to_target import _newer
+
+    boundary = dt.datetime(2026, 3, 31, 13, 24, 30)
+    assert not _newer("2026-03-31T13:24:30", boundary)  # text with a T is the same moment, not a later one
+    assert not _newer("2026-03-31 13:24:30", boundary)
+    assert _newer("2026-03-31T13:24:31", boundary) and _newer("2026-04-01", boundary)
+    assert not _newer(dt.date(2026, 3, 31), dt.datetime(2026, 3, 31))
+    assert _newer(5, 3) and not _newer(3, 5) and _newer("b", "a")

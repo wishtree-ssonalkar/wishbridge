@@ -1,0 +1,30 @@
+# Sample: Snowflake -> Microsoft Fabric. Fill in the two connections (never a password here: it is asked for) and run Convert, Deploy, Copy.
+name: snowflake-sample
+source: snowflake
+target: fabric
+input: input
+output: output
+phase: data-migration
+
+target_connection:
+  server: <your-warehouse>.datawarehouse.fabric.microsoft.com
+  database: <warehouse name>
+  schema: analytics
+  authentication: interactive
+
+source_connection:
+  account: <account-identifier>
+  user: <user>
+  warehouse: <warehouse>
+  database: <database>
+  schema: ANALYTICS
+
+data:
+  method: live
+  mode: overwrite
+  tables:
+    - {source: ANALYTICS.CUSTOMERS, target: analytics.CUSTOMERS}
+    - {source: ANALYTICS.PRODUCTS, target: analytics.PRODUCTS}
+    - {source: ANALYTICS.ORDERS, target: analytics.ORDERS}
+    - {source: ANALYTICS.ORDERITEMS, target: analytics.ORDERITEMS}
+    - {source: ANALYTICS.PAYMENTS, target: analytics.PAYMENTS}

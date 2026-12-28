@@ -412,6 +412,23 @@ class FabricConnector(Connector):
                                     "(pip install mssql-python), which needs no separate driver.") from None
 
     def _open(self) -> Any:
+        """Opens the connection; a Fabric warehouse that was idle can take longer than the login time to wake up, so a timeout is tried again."""
+        import time
+
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                return self._open_once()
+            except ConnectionProblem:
+                raise
+            except Exception as e:  # noqa: BLE001
+                last = e
+                if not re.search(r"timed? ?out|08001|login timeout", str(e), re.I) or attempt == 2:
+                    raise
+                time.sleep(5)
+        raise last  # pragma: no cover
+
+    def _open_once(self) -> Any:
         mod, odbc = self._driver()
         server = self.s["server"]
         auth = self.s.get("authentication", "interactive")

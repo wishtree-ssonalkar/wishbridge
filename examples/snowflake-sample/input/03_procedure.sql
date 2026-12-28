@@ -1,0 +1,11 @@
+-- A Snowflake Scripting procedure: has no automatic conversion to Fabric, so it is listed for hand work
+CREATE OR REPLACE PROCEDURE ANALYTICS.USP_CLOSEOLDORDERS(DAYSOLD NUMBER)
+RETURNS VARCHAR
+LANGUAGE SQL
+AS
+$$
+BEGIN
+    UPDATE ANALYTICS.ORDERS SET STATUS = 'Closed' WHERE STATUS = 'Shipped' AND ORDEREDAT < DATEADD(day, -:DAYSOLD, CURRENT_TIMESTAMP());
+    RETURN 'done';
+END;
+$$;

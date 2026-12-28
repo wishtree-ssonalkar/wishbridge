@@ -325,7 +325,7 @@ export function SettingsForm({ name, nextLabel, onNext, onChanged }: { name: str
 
       {(
         <Card>
-          <h3 style={{ marginTop: 0 }}>Where is the warehouse going? <Help>Databricks and Snowflake are fully supported: convert, deploy, copy the data and compare. The others are a preview: Convert translates the SQL; creating tables, copying the data and scheduling come with each platform's connection.</Help></h3>
+          <h3 style={{ marginTop: 0 }}>Where is the warehouse going? <Help>Databricks, Snowflake and Microsoft Fabric are fully supported: convert, deploy, copy the data and compare. The others are a preview: Convert translates the SQL; creating tables, copying the data and scheduling come with each platform's connection.</Help></h3>
           <div className="row" style={{ alignItems: "center" }}>
             <select value={s.target} style={{ maxWidth: 280 }} onChange={(e) => saveNow({ target: e.target.value })} disabled={busy === "save"} aria-label="Target platform">
               {s.targets.map((t) => <option key={t.key} value={t.key}>{t.label}{t.status !== "supported" ? " (preview)" : ""}</option>)}

@@ -177,11 +177,34 @@ def _clean(df: Any, types: dict[str, str]) -> list[tuple]:
     return [tuple(r) for r in df.itertuples(index=False, name=None)]
 
 
+def _as_time(x: Any) -> Any:
+    """A date or time written as text (2026-03-31T13:24:30, 2026-03-31 13:24:30.5, 2026-03-31) as a real datetime; anything else as it is."""
+    import datetime as dt
+
+    if isinstance(x, str) and _DATE.match(x[:10]) and len(x) >= 10:
+        try:
+            return dt.datetime.fromisoformat(x.replace("Z", "+00:00"))
+        except ValueError:
+            return x
+    if isinstance(x, dt.date) and not isinstance(x, dt.datetime):
+        return dt.datetime(x.year, x.month, x.day)
+    if hasattr(x, "to_pydatetime"):
+        return x.to_pydatetime()
+    return x
+
+
 def _newer(a: Any, b: Any) -> bool:
-    """a is greater than b; values of different kinds (a date and its text) are compared as text."""
+    """a is greater than b. Dates and times are compared as dates and times, whether they arrive as text or as values;
+    other values of different kinds are compared as text."""
+    a, b = _as_time(a), _as_time(b)
     try:
         return bool(a > b)
     except TypeError:
+        if hasattr(a, "replace") and hasattr(b, "replace") and getattr(a, "tzinfo", 0) != getattr(b, "tzinfo", 0):  # one with a time zone, one without
+            try:
+                return bool(a.replace(tzinfo=None) > b.replace(tzinfo=None))
+            except TypeError:
+                pass
         return str(a) > str(b)
 
 

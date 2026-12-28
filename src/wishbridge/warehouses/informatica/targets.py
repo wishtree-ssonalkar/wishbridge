@@ -36,8 +36,9 @@ TARGETS: dict[str, Target] = {t.key: t for t in (
            "Convert (SQL, procedures, functions, pipelines as suspended tasks, notebooks' Spark SQL), deploy, copy the data (append, overwrite, upsert, incremental) and compare, through the connection in Settings."),
     Target("bigquery", "Google BigQuery", "bigquery", "preview",
            "Preview: Convert translates the SQL code to BigQuery SQL. Creating tables, copying data and scheduling come next."),
-    Target("fabric", "Microsoft Fabric", "fabric", "preview",
-           "Preview: Convert translates the SQL code to Fabric T-SQL. Creating tables, copying data and scheduling come next."),
+    Target("fabric", "Microsoft Fabric", "fabric", "supported",
+           "Convert (tables, views and queries to Fabric T-SQL), deploy, copy the data (append, overwrite, upsert, incremental) and compare, through the connection in Settings. "
+           "Procedures, functions, tasks and pipelines are listed for hand work."),
     Target("redshift", "Amazon Redshift", "redshift", "preview",
            "Preview: Convert translates the SQL code to Redshift SQL. Creating tables, copying data and scheduling come next."),
 )}
@@ -136,6 +137,72 @@ def _types_for(node: Any, write: str) -> None:
             dt.set("this", exp.DataType.Type.BOOLEAN)
 
 
+# Words T-SQL keeps for itself: a Snowflake column named LINENO or KEY must be written in brackets for Fabric
+_TSQL_RESERVED = frozenset("""ADD ALL ALTER AND ANY AS ASC AUTHORIZATION BACKUP BEGIN BETWEEN BREAK BROWSE BULK BY CASCADE CASE CHECK CHECKPOINT CLOSE
+CLUSTERED COALESCE COLLATE COLUMN COMMIT COMPUTE CONSTRAINT CONTAINS CONTAINSTABLE CONTINUE CONVERT CREATE CROSS CURRENT CURRENT_DATE
+CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR DATABASE DBCC DEALLOCATE DECLARE DEFAULT DELETE DENY DESC DISK DISTINCT DISTRIBUTED
+DOUBLE DROP DUMP ELSE END ERRLVL ESCAPE EXCEPT EXEC EXECUTE EXISTS EXIT EXTERNAL FETCH FILE FILLFACTOR FOR FOREIGN FREETEXT FROM FULL
+FUNCTION GOTO GRANT GROUP HAVING HOLDLOCK IDENTITY IDENTITYCOL IF IN INDEX INNER INSERT INTERSECT INTO IS JOIN KEY KILL LEFT LIKE
+LINENO LOAD MERGE NATIONAL NOCHECK NONCLUSTERED NOT NULL NULLIF OF OFF OFFSETS ON OPEN OPENQUERY OPENROWSET OPENXML OPTION OR ORDER
+OUTER OVER PERCENT PIVOT PLAN PRECISION PRIMARY PRINT PROC PROCEDURE PUBLIC RAISERROR READ READTEXT RECONFIGURE REFERENCES REPLICATION
+RESTORE RESTRICT RETURN REVERT REVOKE RIGHT ROLLBACK ROWCOUNT ROWGUIDCOL RULE SAVE SCHEMA SELECT SESSION_USER SET SETUSER SHUTDOWN SOME
+STATISTICS SYSTEM_USER TABLE TABLESAMPLE TEXTSIZE THEN TO TOP TRAN TRANSACTION TRIGGER TRUNCATE TSEQUAL UNION UNIQUE UNPIVOT UPDATE
+UPDATETEXT USE USER VALUES VARYING VIEW WAITFOR WHEN WHERE WHILE WITH WRITETEXT""".split())
+_DATE_FORMATS = {"YYYY-MM-DD": ("VARCHAR(10)", 23), "YYYY-MM-DD HH24:MI:SS": ("VARCHAR(19)", 120), "YYYYMMDD": ("VARCHAR(8)", 112)}
+_NO_FABRIC_TYPE = ("VARIANT", "OBJECT", "ARRAY", "JSON", "MAP", "STRUCT")
+
+
+def _fabric_fixes(node: Any) -> list[tuple[str, str]]:
+    """What Microsoft Fabric's SQL does not take as it comes out of the translator: [(severity, text)] of what was changed.
+    Fabric does not enforce keys, has no OR REPLACE for tables, takes no DEFAULT and has no semi-structured type."""
+    from sqlglot import exp
+
+    notes: list[tuple[str, str]] = []
+    for ident in node.find_all(exp.Identifier):
+        if not ident.args.get("quoted") and ident.name.upper() in _TSQL_RESERVED and not isinstance(ident.parent, (exp.Func, exp.Anonymous)):
+            ident.set("quoted", True)
+    # TO_VARCHAR(x, 'YYYY-MM-DD'): the translator drops the format, which changes the result; the common ones become CONVERT
+    import sqlglot
+
+    for tc in list(node.find_all(exp.ToChar)):
+        fmt = tc.args.get("format")
+        key = str(fmt.this).upper() if fmt is not None and getattr(fmt, "is_string", False) else ""
+        if key in _DATE_FORMATS:
+            size, style = _DATE_FORMATS[key]
+            tc.replace(sqlglot.parse_one(f"CONVERT({size}, {tc.this.sql(dialect='tsql')}, {style})", read="tsql"))
+    if not isinstance(node, exp.Create) or str(node.args.get("kind") or "").upper() != "TABLE":
+        return notes
+    if node.args.get("replace"):
+        node.set("replace", False)
+        notes.append(("info", "CREATE OR REPLACE TABLE became CREATE TABLE (Fabric has no OR REPLACE for tables): tick 'rebuild objects that already exist' in Deploy to start again from empty."))
+    if node.args.get("exists"):
+        node.set("exists", False)
+        notes.append(("info", "CREATE TABLE IF NOT EXISTS became CREATE TABLE: Deploy keeps a table that already exists."))
+    schema = node.this
+    keys = 0
+    for cc in list(node.find_all(exp.ColumnConstraint)):
+        if isinstance(cc.args.get("kind"), (exp.PrimaryKeyColumnConstraint, exp.UniqueColumnConstraint)):
+            cc.pop()
+            keys += 1
+    for item in list(schema.expressions if isinstance(schema, exp.Schema) else []):
+        if isinstance(item, (exp.PrimaryKey, exp.UniqueColumnConstraint, exp.Constraint)):
+            item.pop()
+            keys += 1
+    if keys:
+        notes.append(("info", f"{keys} primary/unique key(s) left out: Fabric does not enforce keys (it only takes them as NOT ENFORCED hints)."))
+    defaults = 0
+    for d in list(node.find_all(exp.DefaultColumnConstraint)):
+        (d.parent if isinstance(d.parent, exp.ColumnConstraint) else d).pop()
+        defaults += 1
+    if defaults:
+        notes.append(("warning", f"{defaults} column default(s) left out: Fabric does not accept DEFAULT in CREATE TABLE. Give the value when loading the data."))
+    for dt in node.find_all(exp.DataType):
+        if dt.this.name in _NO_FABRIC_TYPE:
+            dt.replace(exp.DataType.build("VARCHAR(MAX)"))
+            notes.append(("warning", f"A {dt.this.name} column became VARCHAR(MAX): Fabric has no semi-structured type (the JSON text is kept as text)."))
+    return notes
+
+
 def translate(sql: str, read: str, write: str, target_label: str = "the target", schema: str = "") -> tuple[str, list[Finding]]:
     """The SQL in the target's dialect, with a finding for each statement that could not be translated or is only a guess.
     `schema` is the target's schema: tables named with another schema are moved into it."""
@@ -151,12 +218,24 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
             pieces.append("-- FIXME (WishBridge): translate this statement by hand\n" + "\n".join("-- " + l for l in original.splitlines()))
             continue
         if isinstance(item, exp.Command):
+            if write == "fabric":  # a Snowflake-only statement (task, stream, pipe, stage...): Fabric would refuse it, so it is for hand work
+                findings.append(Finding("target-command", ERROR, 1, f"Statement {i} ({' '.join(item.sql(dialect=read).split()[:4])}...) has no equivalent in "
+                                        f"{target_label} SQL: it was left as a comment. Rebuild it there by hand (a Fabric pipeline can replace a task)."))
+                pieces.append("-- FIXME (WishBridge): rebuild this statement for Microsoft Fabric by hand\n" + "\n".join("-- " + l for l in (original or item.sql(dialect=read)).splitlines()))
+                continue
             findings.append(Finding("target-command", WARNING, 1, f"Statement {i} ({item.name}) is passed through unchanged: check it on the target."))
         if schema or write == "sqlite":
             _into_schema(item, schema)
         try:
             _types_for(item, write)
-            pieces.append(item.sql(dialect=write, pretty=True) + ";")
+            if write == "fabric":
+                for sev, text in _fabric_fixes(item):
+                    findings.append(Finding("target-fabric", INFO if sev == "info" else WARNING, 1, text))
+                from sqlglot.errors import ErrorLevel
+
+                pieces.append(item.sql(dialect=write, pretty=True, unsupported_level=ErrorLevel.RAISE) + ";")  # a dropped argument changes the result: hand work
+            else:
+                pieces.append(item.sql(dialect=write, pretty=True) + ";")
         except sqlglot.errors.SqlglotError as e:
             findings.append(Finding("target-generate", ERROR, 1, f"Statement {i} cannot be written as {write} SQL: {str(e).splitlines()[0]}"))
             pieces.append("-- FIXME (WishBridge): translate this statement by hand\n-- " + (original or item.sql(dialect=read)).replace("\n", "\n-- "))
@@ -255,7 +334,18 @@ def split_script(text: str) -> list[str]:
     return [s for s in out if any(l.strip() and not l.strip().startswith("--") for l in s.splitlines())]
 
 
+def _head(stmt: str) -> str:
+    """The statement without the comments in front of it (the translator puts a file's first comment in front of its first statement)."""
+    s = stmt.lstrip()
+    while True:
+        m = re.match(r"(/\*.*?\*/|--[^\n]*)\s*", s, re.S)
+        if not m:
+            return s
+        s = s[m.end():]
+
+
 def _kind(stmt: str) -> str:
+    stmt = _head(stmt)
     w = stmt.lstrip().split(None, 1)[0].upper() if stmt.strip() else ""
     return "ddl" if w in ("CREATE", "ALTER", "DROP", "USE", "COMMENT", "GRANT") else "dml"
 
@@ -263,6 +353,19 @@ def _kind(stmt: str) -> str:
 def _verify(cfg: ProjectConfig, conn: Any, schema: str) -> dict[str, Any] | None:
     """Look in the target after the deploy: what is there, and that every pipeline task is suspended (nothing runs by itself).
     Snowflake only (it has the tasks); a failed look is a note, not a failed deploy."""
+    if cfg.target == "fabric" and schema:
+        try:
+            rows = conn.fetch("SELECT TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES "
+                              f"WHERE UPPER(TABLE_SCHEMA) = UPPER('{schema}') ORDER BY TABLE_TYPE, TABLE_NAME")
+            routines = conn.fetch("SELECT ROUTINE_NAME, ROUTINE_TYPE FROM INFORMATION_SCHEMA.ROUTINES "
+                                  f"WHERE UPPER(ROUTINE_SCHEMA) = UPPER('{schema}') ORDER BY 1")
+        except Exception as e:  # noqa: BLE001
+            return {"file": "Check in Microsoft Fabric", "statements": 1, "passed": 0, "ok": False,
+                    "results": [{"n": 1, "kind": "check", "action": "verify", "ok": False, "error": " ".join(str(e).split())[:250]}]}
+        found = [{"n": i, "kind": "check", "action": "verify", "ok": True, "note": f"{'view' if 'VIEW' in str(t).upper() else 'table'} {n} exists"}
+                 for i, (n, t) in enumerate(rows, 1)]
+        found += [{"n": len(found) + i, "kind": "check", "action": "verify", "ok": True, "note": f"{str(t).lower()} {n} exists"} for i, (n, t) in enumerate(routines, 1)]
+        return {"file": "Check in Microsoft Fabric", "statements": len(found), "passed": len(found), "ok": True, "results": found}
     if cfg.target != "snowflake" or not schema:
         return None
     results: list[dict[str, Any]] = []
@@ -329,14 +432,22 @@ def run_deploy_target(cfg: ProjectConfig, execute_dml: bool = False, recreate: b
                 continue
             results = []
             for i, stmt in enumerate(split_script(src.read_text(encoding="utf-8-sig")), 1):
+                stmt = _head(stmt)
                 kind = _kind(stmt)
                 if kind == "dml" and not execute_dml:
                     results.append({"n": i, "kind": kind, "action": "skip", "ok": True, "note": "changes or reads data: runs when the data is loaded"})
                     continue
                 run = stmt
+                drop_first = ""
                 if recreate and kind == "ddl" and re.match(r"\s*CREATE\s+(?:TABLE|VIEW)\b", stmt, re.I):
-                    run = re.sub(r"^(\s*)CREATE\s+", r"\1CREATE OR REPLACE ", stmt, count=1, flags=re.I)
+                    if cfg.target == "fabric":  # no OR REPLACE for a table: drop it, then create it
+                        m = re.match(r"\s*CREATE\s+(TABLE|VIEW)\s+([\w.\[\]\"]+)", stmt, re.I)
+                        drop_first = f"DROP {m.group(1).upper()} IF EXISTS {m.group(2)}" if m else ""
+                    else:
+                        run = re.sub(r"^(\s*)CREATE\s+", r"\1CREATE OR REPLACE ", stmt, count=1, flags=re.I)
                 try:
+                    if drop_first:
+                        conn.execute(drop_first)
                     conn.execute(run.rstrip().rstrip(";"))
                     results.append({"n": i, "kind": kind, "action": "execute", "ok": True})
                 except Exception as e:  # noqa: BLE001
