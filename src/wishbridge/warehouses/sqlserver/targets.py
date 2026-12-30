@@ -38,7 +38,7 @@ TARGETS: dict[str, Target] = {t.key: t for t in (
            "Preview: Convert translates the SQL code to BigQuery SQL. Creating tables, copying data and scheduling come next."),
     Target("fabric", "Microsoft Fabric", "fabric", "supported",
            "Convert (tables, views and queries to Fabric T-SQL), deploy, copy the data (append, overwrite, upsert, incremental) and compare, through the connection in Settings. "
-           "Procedures, functions, tasks and pipelines are listed for hand work."),
+           "Simple Snowflake Scripting procedures (variables, IF, SQL statements) are converted to T-SQL procedures; loops, cursors, functions, tasks and pipelines are listed for hand work."),
     Target("redshift", "Amazon Redshift", "redshift", "preview",
            "Preview: Convert translates the SQL code to Redshift SQL. Creating tables, copying data and scheduling come next."),
 )}
@@ -302,10 +302,43 @@ def translate(sql: str, read: str, write: str, target_label: str = "the target",
                 reason = f" Not converted automatically: {e}."
             except sqlglot.errors.SqlglotError as e:
                 reason = f" Not converted automatically: {str(e).splitlines()[0][:100]}."
+        if kind == "procedure" and write == "fabric" and read == "snowflake":
+            from . import scripting_to_tsql as _sc
+
+            def one_stmt(stmt: str) -> str:
+                out, fs = translate(stmt, "snowflake", "fabric", target_label, "")  # tables get the schema below
+                if any(f.severity == ERROR for f in fs):
+                    raise _sc.Unsupported(fs[0].message[:100])
+                return out
+            try:
+                converted, notes = _sc.convert(text, schema, lambda stmt: _into_fabric_schema(one_stmt(stmt), schema))
+                pieces.append(converted)
+                findings.append(Finding("target-program-converted", WARNING, 1, "The procedure was converted from Snowflake Scripting to a T-SQL "
+                                        "procedure by WishBridge: read it and test it before you rely on it." + "".join(" " + n + "." for n in notes)))
+                continue
+            except _sc.Unsupported as e:
+                reason = f" Not converted automatically: {e}."
         findings.append(Finding("target-program", ERROR, 1, f"A {kind} is program code, not a query: it was left as a comment.{reason} "
                                 f"Rewrite it for {target_label} (stored procedure, function or task) by hand."))
         pieces.append(f"-- FIXME (WishBridge): rewrite this {kind} for {target_label} by hand\n" + "\n".join("-- " + l for l in text.splitlines()))
     return "\n\n".join(pieces).strip() + "\n", findings
+
+
+def _into_fabric_schema(sql: str, schema: str) -> str:
+    """The tables inside a converted procedure live in the target schema, like the rest of the project."""
+    if not schema:
+        return sql
+    import sqlglot
+
+    try:
+        out = []
+        for node in sqlglot.parse(sql, read="tsql"):
+            if node is not None:
+                _into_schema(node, schema)
+                out.append(node.sql(dialect="tsql", pretty=True))
+        return ";\n".join(out)
+    except sqlglot.errors.SqlglotError:
+        return sql
 
 
 def status_of(findings: list[Finding]) -> str:

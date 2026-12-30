@@ -387,3 +387,36 @@ def test_ssis_package_becomes_a_fabric_procedure(tmp_path):
     text = Path(f["final"]).read_text(encoding="utf-8")
     assert "CREATE OR ALTER PROCEDURE MIG.run_LOADDIMCUSTOMER" in text and text.rstrip().endswith("END;")
     assert len(split_script(text)) == 1  # the procedure is deployed as one statement
+
+
+SF_PROC = """CREATE OR REPLACE PROCEDURE ANALYTICS.USP_CLOSEOLDORDERS(DAYSOLD NUMBER)
+RETURNS VARCHAR
+LANGUAGE SQL
+AS
+$$
+DECLARE
+    n NUMBER DEFAULT 0;
+BEGIN
+    UPDATE ANALYTICS.ORDERS SET STATUS = 'Closed' WHERE STATUS = 'Shipped' AND ORDEREDAT < DATEADD(day, -:DAYSOLD, CURRENT_TIMESTAMP());
+    n := :DAYSOLD + 1;
+    IF (:DAYSOLD > 30) THEN
+        DELETE FROM ANALYTICS.LOG WHERE AGE > :n;
+    ELSE
+        INSERT INTO ANALYTICS.LOG (MSG) VALUES ('short');
+    END IF;
+    RETURN 'done';
+END;
+$$;"""
+
+
+def test_a_snowflake_procedure_becomes_a_tsql_procedure():
+    out, findings = translate(SF_PROC, "snowflake", "fabric", "Microsoft Fabric", "MIG")
+    assert "CREATE OR ALTER PROCEDURE MIG.USP_CLOSEOLDORDERS" in out and "@DAYSOLD" in out and "DECLARE @N" in out
+    assert "ELSE" in out and "RETURN;" in out and "MIG.ORDERS" in out
+    assert not [f for f in findings if f.severity == "error"]
+
+
+def test_a_snowflake_procedure_with_a_loop_stays_for_hand_work():
+    text = SF_PROC.replace("RETURN 'done';", "FOR r IN (SELECT 1 AS X) DO\n        NULL;\n    END FOR;\n    RETURN 'done';")
+    out, findings = translate(text, "snowflake", "fabric", "Microsoft Fabric", "MIG")
+    assert "FIXME" in out and any(f.severity == "error" for f in findings)

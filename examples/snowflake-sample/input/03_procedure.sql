@@ -1,4 +1,4 @@
--- A Snowflake Scripting procedure: has no automatic conversion to Fabric, so it is listed for hand work
+-- A Snowflake Scripting procedure: converted to a T-SQL procedure for Fabric (loops and cursors are not)
 CREATE OR REPLACE PROCEDURE ANALYTICS.USP_CLOSEOLDORDERS(DAYSOLD NUMBER)
 RETURNS VARCHAR
 LANGUAGE SQL
